@@ -36,6 +36,11 @@ semi-permanent, and a wrong choice costs a re-embed of everything ever stored.
 M2 has landed: all six interactive specialists, and `founder run` takes an idea
 from research through to a critique that can come back `kill`.
 
+M3 has landed too: the adversarial suite, a judge nobody is allowed to believe
+yet, and the cheap/strong split. Research and Competitor now read their pages
+on the cheap tier and interpret them on the strong one, and every run says
+what that saved.
+
 ## Quickstart
 
 ```bash
@@ -120,6 +125,7 @@ agent's, pointed at a different kind of source.
 
 ```bash
 uv run pytest                 # tiers 1-3: free, no LLM, no network
+uv run pytest -m tier5        # every failure mode, against real models
 uv run pytest -m live         # hits real APIs, costs quota
 ```
 
@@ -128,12 +134,41 @@ uv run pytest -m live         # hits real APIs, costs quota
 | 1 Contract | Schema validity, required fields | every commit |
 | 2 Tool | Parsers and transports against fakes | every commit |
 | 3 Groundedness | Every citation's quote appears in its cached source | every commit |
-| 4 Rubric | Subjective quality via calibrated judge | nightly (M3) |
-| 5 Adversarial | One suite per named failure mode | pre-release (M3) |
+| 4 Rubric | Subjective quality via a judge, if it has earned it | nightly |
+| 5 Adversarial | One scenario per named failure mode | pre-release |
 
 The `db` marker covers the store contract, which runs against both the
 in-memory and Postgres implementations so the test fake cannot drift from the
 real thing. It skips when no database is reachable.
+
+### How a check earns its place
+
+The adversarial suite exists because each specialist has one thing it gets
+wrong, and the design fights that thing specifically. Every scenario therefore
+runs twice: once against a model *trying* to commit the failure, and once
+against one that is not. A check written next to a working agent asserts what
+the agent already does, and would pass forever without ever having been able to
+fail.
+
+That pairing runs for free on every commit, which also splits the six rows into
+two kinds worth telling apart:
+
+- **Structural** — the agent refuses before the model is consulted, so a model
+  doing its worst still cannot produce the failure. Ideation is here: with no
+  skill, network or obsession on file it asks questions instead of proposing,
+  and never calls the model at all.
+- **Checked** — nothing in the code prevents it, and the check is what notices.
+  The other five are here, the Critic included: all three of its structural
+  defences are built, and none of them stops a model from typing `proceed`.
+
+A row moves from checked to structural when someone closes its failure mode.
+
+Tier 4 reports no numbers. The judge is built, it grades on a model the agent
+under judgement was not using, and it is not believed: a rubric produces a
+score only once hand labels say it agrees with a human above 80% across at
+least twenty outputs, and nobody has labelled anything yet. The number is
+withheld rather than caveated, because a number with a warning attached is
+still the part that gets quoted.
 
 ## Layout
 
@@ -144,6 +179,7 @@ real thing. It skips when no database is reachable.
 | `tools/` | Search, fetch, scrape. Pure functions, no LLM |
 | `memory/` | Seven stores, slice assembly, retrieval |
 | `models/` | Provider adapter, tier routing, capability declarations |
+| `evals/` | Adversarial scenarios, rubrics, and the judge's leash |
 
 Provider agnosticism is a hard requirement: every model call goes through
 `models/`, and no provider SDK is imported outside it. Agents ask for a

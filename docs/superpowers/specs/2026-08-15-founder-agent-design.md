@@ -429,8 +429,25 @@ Routing is by task shape, not vendor.
 > `muse-spark-1.2` and `muse-spark-1.1` respectively, so the tier an agent
 > requests now has a real behavioural effect. Only three models exist on this
 > API, so the cheap/strong split within the research agents is a split across
-> generations rather than across price points; the cost projection at the end of
-> this section remains a forecast, not a measurement.
+> generations rather than across price points.
+>
+> **M3 built the split.** Market Research and Competitor now read on the cheap
+> tier and interpret on the strong one: a cheap pass reads each fetched page for
+> the spans bearing on the question, and the strong call works from those spans
+> alone. Every span is checked against the cached page with the same comparison
+> tier 3 uses, because a miner that paraphrased would hand the strong model text
+> that reads like the source but is not in it, and every quote drawn from it
+> would then fail verification for a reason nobody could see. Two miner failures
+> are told apart: no passages at all is a judgement that the page is off-topic
+> and is honoured, while passages that fail the check mean a good page was
+> mangled, so it keeps its full text. Verification always runs against the page
+> as fetched, so mining can lose text and can never manufacture it.
+>
+> The ratio below is no longer only a forecast: each run reports how many pages
+> it read, what share of their text reached the expensive model, and how many
+> were kept in full because they could not be quoted. That last count is the one
+> that matters — a run falling back on everything has paid for a reading pass
+> and saved nothing, and is otherwise indistinguishable from one that worked.
 
 **Tiers are capability bands, not specific models** — this is what keeps the
 config provider-agnostic. A model qualifies for a tier by meeting its
@@ -497,6 +514,37 @@ error class for near-zero cost.
 The Critic row is the most important test in the suite and runs against every
 prompt change.
 
+> **Current state (M3).** Six of the seven rows are built, in
+> `evals/adversarial.py`; Signal Scout's arrives with the agent. Each scenario
+> carries an adversarial input, a check, and a scripted model that *tries* to
+> commit the failure — because a check written next to a working agent asserts
+> what that agent already does and passes forever without ever having been able
+> to fail. The saboteur also makes the suite runnable for free on every commit,
+> with the live run against real models staying pre-release as specified.
+>
+> What the saboteur proves splits the rows in two, and the split is the most
+> useful thing the suite records. **Structure**: the agent refuses before the
+> model is consulted, so a model doing its worst still produces a passing
+> outcome. **Check**: nothing in the code prevents the failure and the check is
+> the only thing that notices — a real defence, but weaker, because it catches
+> the failure after the tokens are spent instead of making it inexpressible.
+> Today Ideation is structural and the other five are checked. A row moves when
+> someone closes its failure mode, and the day it moves is visible.
+>
+> The Critic's row is honestly recorded as *checked*. All three structural
+> defences section 4.6 asks for are built, and none of them stops a model from
+> typing `proceed`.
+>
+> Writing the suite closed two gaps. Ideation guarded an *empty* profile, which
+> is not the case that occurs: a founder who has said what they have saved and
+> when they can work has a profile that is non-empty, citable, and grounds
+> nothing. The bar is now a *kind* of fact — skill, network or obsession —
+> rather than a count, because those are what `why_this_founder` and
+> `first_customer` have to point at, and a count would be an arbitrary number
+> nobody could defend. And `low == high` satisfied "a derivation or a range" to
+> the letter while being exactly the point estimate that rule forbids; the
+> contract now rejects it.
+
 ### Judge calibration
 
 LLM-as-judge is untrustworthy until calibrated. Before any tier-4 score is
@@ -504,6 +552,35 @@ believed: hand-label ~20 outputs per rubric and measure agreement. The judge is
 used only on rubrics where it agrees above ~80%; elsewhere a human stays in the
 loop and no number is reported. The judge runs on a different provider than the
 agent it grades.
+
+> **Current state (M3).** The machinery is complete and the gate is closed,
+> because no outputs have been hand-labelled yet. `CALIBRATIONS` in
+> `evals/rubrics.py` is empty, so every tier-4 score the system can produce is
+> unreportable. That is the correct shipping state rather than a gap waiting on
+> more code: filing twenty labels per rubric opens it.
+>
+> The number is **withheld rather than caveated**. A score reported with a
+> warning attached is a score reported — the number is what gets quoted and
+> compared against last week, and the warning is what gets dropped. So an
+> unreportable `RubricScore` has no value at all: `None`, and a line naming
+> which gate it failed.
+>
+> Two gates, not one. Agreement must clear the threshold *and* have been
+> measured over enough outputs, because perfect agreement across three examples
+> is noise, and perfect noise is the most persuasive kind.
+>
+> "A different provider" is served the same way the Critic's is: the judge asks
+> for the lane the graded agent was not using, so a Critic that ran contrarian
+> is graded from the default lane rather than by itself. With one provider
+> configured this buys a different model, the same half-satisfied defence 4.6
+> documents. `test_the_lane_the_judge_picks_really_does_resolve_to_a_different_model`
+> fails if the two lanes ever collapse onto one model.
+>
+> The two rubrics are the two the spec names, and each scale bottoms out at the
+> failure mode section 4 already names — generic slop, and a critique made of
+> risks that apply to any startup. A scale whose worst label is "could be
+> better" cannot report that the thing the design exists to prevent has
+> happened.
 
 ### Fixtures
 
@@ -575,6 +652,26 @@ cheap/strong model split implemented.
 *Done when:* every named failure mode has a test that failed before its fix and
 passes after.
 
+*Status: done*, with one deliberate narrowing and one thing that is complete
+but inert.
+
+The done-when is executable. `tests/tier1/test_adversarial.py` runs each of the
+six failure modes twice — once against a model trying to commit it, once
+against one that is not — and asserts the two runs come out differently. That
+is the milestone's bar applied to the suite itself, and it is what makes a
+green check mean something: a check that has only ever seen good output is not
+known to catch anything. `tests/tier5/test_adversarial_live.py` runs the same
+scenarios against real models, excluded from default runs and priced
+accordingly.
+
+- **Signal Scout's row is not built.** It is the one failure mode with no agent
+  behind it, and the spec puts both at M4. Six of seven.
+- **No rubric is calibrated.** Tier 4's machinery is finished and produces no
+  numbers, because nobody has hand-labelled twenty outputs yet. The gate being
+  closed is the machinery working, not the machinery missing — but until labels
+  exist, tier 4 contributes no signal, and the eval-driven target selection M4
+  depends on rests on tiers 1–3 and 5 alone.
+
 **M4 — Signal Scout, then deepen.** Build Signal Scout against a populated
 `profile_facts` store. Then take the lowest-scoring specialist by eval and go
 deep. Repeat — evals, not intuition, select the target.
@@ -638,6 +735,17 @@ and later specialists slot into proven infrastructure.
    unfalsifiable in the other direction, which is the same disease.
 4. **Cheap-tier model selection.** Which specific model per provider fills the
    cheap tier is a benchmark question, deferred to M3.
+
+   *M3 answer, forced rather than chosen:* `muse-spark-1.1`, because it is the
+   third of the three models this API serves and the bands map onto them in
+   order. There is no benchmark here and it would be dishonest to call it one —
+   with three models and three tiers the assignment has no degrees of freedom.
+   What M3 did build is the thing that makes the question answerable later: the
+   cheap tier now has a job with a measurable output, and a run reports what
+   share of page text its reading pass kept and how often that pass had to fall
+   back. A model too cheap to quote a page verbatim shows up as a rising
+   fall-back count rather than as a vague sense that results got worse. The
+   benchmark becomes real when a second provider exists.
 
 ## 10. Decisions
 

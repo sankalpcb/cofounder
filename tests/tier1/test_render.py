@@ -13,7 +13,8 @@ from founder.agents.contracts import (
     Source,
 )
 from founder.agents.research import ResearchResult
-from founder.orchestrator.render import humanise_money, render_dossier
+from founder.agents.sourcing import Mining
+from founder.orchestrator.render import humanise_money, render_competitor_map, render_dossier
 
 pytestmark = pytest.mark.tier1
 
@@ -166,3 +167,56 @@ def test_a_source_quoted_twice_is_referenced_once():
 
     assert "[1] [1]" not in rendered
     assert "clinics spend about $1,200 a year [1]" in rendered
+
+
+def test_the_reading_pass_reports_what_it_read_and_what_it_kept():
+    # Spec section 8 puts "cost surfaced in CLI output" against cost drift, and
+    # section 5 calls the cheap/strong saving a forecast rather than a
+    # measurement. This line is where it stops being a forecast.
+    result = ResearchResult(
+        dossier=a_dossier(),
+        mining=Mining(reading={SOURCE_ONE.id: "kept"}, skipped=[SOURCE_TWO.id], read=1000, kept=250),
+    )
+
+    assert "read 2 pages, kept 25%" in render_dossier(result)
+
+
+def test_a_page_the_reading_pass_could_not_quote_is_named_as_kept_in_full():
+    # A run quietly falling back on every page has lost the saving entirely,
+    # and looks identical in every other respect to one that worked.
+    result = ResearchResult(
+        dossier=a_dossier(),
+        mining=Mining(
+            reading={SOURCE_ONE.id: "a", SOURCE_TWO.id: "b"},
+            fell_back=[SOURCE_TWO.id],
+            read=1000,
+            kept=900,
+        ),
+    )
+
+    assert "1 kept in full" in render_dossier(result)
+
+
+def test_a_run_that_did_no_reading_pass_says_nothing_about_it():
+    assert "kept" not in render_dossier(ResearchResult(dossier=a_dossier()))
+
+
+def test_the_competitor_map_reports_its_reading_pass_too():
+    from founder.agents.competitor import CompetitorResult
+    from founder.agents.contracts import CompetitorMap
+
+    result = CompetitorResult(
+        map=CompetitorMap(
+            findings=[],
+            sources=[SOURCE_ONE],
+            confidence=0.5,
+            competitors=[],
+            graveyard=[],
+            pricing_bands=[],
+            positioning_gaps=[],
+            moat_assessment="nothing obvious",
+        ),
+        mining=Mining(reading={SOURCE_ONE.id: "kept"}, read=1000, kept=300),
+    )
+
+    assert "read 1 pages, kept 30%" in render_competitor_map(result)

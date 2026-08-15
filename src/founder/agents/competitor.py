@@ -27,11 +27,13 @@ from founder.agents.groundedness import quote_is_supported
 from founder.agents.sourcing import (
     DraftCitation,
     DraftFinding,
+    Mining,
     Model,
     Search,
     SourcingError,
     Store,
     gather,
+    mine,
     number_sources,
     resolve,
     verify,
@@ -102,6 +104,8 @@ class CompetitorResult:
     discarded: list[Finding] = field(default_factory=list)
     #: Entries dropped because their quote was not in the page they cited.
     dropped_entries: list[str] = field(default_factory=list)
+    #: What the cheap reading pass read and what it kept.
+    mining: Mining = field(default_factory=Mining)
 
     @property
     def under_searched(self) -> bool:
@@ -148,23 +152,31 @@ class CompetitorAgent:
         caller — and the founder reading the output — can tell a thorough
         first pass from a second attempt.
         """
+        query = competitor_query(idea, broaden=broaden)
         sources, bodies = gather(
             search=self._search,
             store=self._store,
-            query=competitor_query(idea, broaden=broaden),
+            query=query,
             founder_id=founder_id,
             max_results=max_results,
         )
+        # The cheap tier reads the pages; the strong tier maps what it kept.
+        # Spec section 5. The miner is given the same question the search was
+        # given, so a broadened second pass mines for the broadened question
+        # rather than for the one that already came back empty.
+        mining = mine(model=self._model, query=query, sources=sources, bodies=bodies)
         draft = self._model.structured(
             tier=Tier.STRONG,
             schema=DraftCompetitorMap,
             system=SYSTEM_PROMPT,
-            user=_prompt(idea, sources, bodies, memory),
+            user=_prompt(idea, sources, mining.reading, memory),
             requires={Capability.STRUCTURED_OUTPUT, Capability.LONG_CONTEXT},
         )
-        return self._assemble(draft, sources, bodies)
+        return self._assemble(draft, sources, bodies, mining)
 
-    def _assemble(self, draft: DraftCompetitorMap, sources, bodies) -> CompetitorResult:
+    def _assemble(
+        self, draft: DraftCompetitorMap, sources, bodies, mining: Mining
+    ) -> CompetitorResult:
         kept, discarded = verify(draft.findings, sources, bodies)
         dropped: list[str] = []
 
@@ -207,6 +219,7 @@ class CompetitorAgent:
             ),
             discarded=discarded,
             dropped_entries=dropped,
+            mining=mining,
         )
 
 

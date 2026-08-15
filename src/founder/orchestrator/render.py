@@ -16,6 +16,7 @@ from founder.agents.execution import ExecutionResult
 from founder.agents.ideation import IdeationResult
 from founder.agents.onboarding import OnboardingResult
 from founder.agents.research import ResearchResult
+from founder.agents.sourcing import Mining
 from founder.agents.validation import ValidationResult
 from founder.memory.records import Idea, IdeaStatus, ProfileFact
 
@@ -85,9 +86,30 @@ def render_dossier(result: ResearchResult) -> str:
 
     lines += ["", "SOURCES"]
     lines += [f"  [{numbers[source.id]}] {source.url}" for source in dossier.sources]
-    lines += ["", f"confidence: {dossier.confidence:.0%}"]
+    lines += ["", f"confidence: {dossier.confidence:.0%}", *_reading_line(result.mining)]
 
     return "\n".join(lines)
+
+
+def _reading_line(mining: Mining) -> list[str]:
+    """What the cheap reading pass cost and saved.
+
+    Spec section 8 answers cost drift with "cost surfaced in CLI output", and
+    a share kept is the honest unit: it is the fraction of page text that
+    reached the expensive model. Pages kept in full are called out separately
+    because they are the failure — a run falling back on everything has paid
+    for a reading pass and saved nothing, and looks otherwise identical.
+    """
+    if not mining.read:
+        return []
+
+    pages = len(mining.reading) + len(mining.skipped)
+    line = f"read {pages} pages, kept {mining.share_kept:.0%} of their text"
+    if mining.skipped:
+        line += f" — {len(mining.skipped)} nothing to do with the question"
+    if mining.fell_back:
+        line += f" — {len(mining.fell_back)} kept in full, unquotable"
+    return [line]
 
 
 def _numbered_sources(report: SpecialistReport) -> tuple[dict[uuid.UUID, int], list[str]]:
@@ -191,7 +213,7 @@ def render_competitor_map(result: CompetitorResult) -> str:
         ]
 
     lines += ["", "SOURCES", *source_lines]
-    lines += ["", f"confidence: {competitors.confidence:.0%}"]
+    lines += ["", f"confidence: {competitors.confidence:.0%}", *_reading_line(result.mining)]
     return "\n".join(lines)
 
 

@@ -34,11 +34,13 @@ from founder.agents.sourcing import (
     ABSOLUTE_UNITS,
     DraftCitation,
     DraftFinding,
+    Mining,
     Model,
     Search,
     SourcingError,
     context_block,
     gather,
+    mine,
     number_sources,
     resolve,
     verify,
@@ -129,6 +131,9 @@ class ResearchResult:
 
     dossier: ResearchDossier
     discarded: list[Finding] = field(default_factory=list)
+    #: What the cheap pass read and what it kept. Reported for the same reason
+    #: discards are: a split nobody measures is a split nobody knows is working.
+    mining: Mining = field(default_factory=Mining)
 
 
 SYSTEM_PROMPT = """You are a market research analyst. You are given numbered \
@@ -179,17 +184,26 @@ class MarketResearch:
             founder_id=founder_id,
             max_results=max_results,
         )
+        # The cheap tier reads; the strong tier interprets what it kept. Spec
+        # section 5. The prompt is built from the mined reading, but every
+        # quote is checked against ``bodies`` — the page as fetched — so the
+        # split can lose text and can never manufacture it.
+        mining = mine(model=self._model, query=topic, sources=sources, bodies=bodies)
         draft = self._model.structured(
             tier=Tier.STRONG,
             schema=DraftDossier,
             system=SYSTEM_PROMPT,
-            user=_prompt(topic, sources, bodies, memory),
+            user=_prompt(topic, sources, mining.reading, memory),
             requires={Capability.TOOL_USE, Capability.STRUCTURED_OUTPUT, Capability.LONG_CONTEXT},
         )
-        return self._assemble(draft, sources, bodies)
+        return self._assemble(draft, sources, bodies, mining)
 
     def _assemble(
-        self, draft: DraftDossier, sources: list[Source], bodies: dict[uuid.UUID, str]
+        self,
+        draft: DraftDossier,
+        sources: list[Source],
+        bodies: dict[uuid.UUID, str],
+        mining: Mining,
     ) -> ResearchResult:
         kept, discarded = verify(draft.findings, sources, bodies)
 
@@ -203,7 +217,7 @@ class MarketResearch:
             why_now=draft.why_now,
             risks=draft.risks,
         )
-        return ResearchResult(dossier=dossier, discarded=discarded)
+        return ResearchResult(dossier=dossier, discarded=discarded, mining=mining)
 
 
 def _market_size(

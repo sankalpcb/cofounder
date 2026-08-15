@@ -13,7 +13,9 @@ from founder.agents.research import (
     ResearchError,
 )
 from founder.agents.contracts import Direction, Strength
+from founder.agents.sourcing import Extract
 from founder.memory.store import InMemoryStore
+from founder.models import Tier
 from founder.tools.search import SearchResult
 
 pytestmark = pytest.mark.tier1
@@ -35,15 +37,37 @@ class FakeSearch:
 
 
 class FakeModel:
-    """Stands in for ModelClient. Returns a scripted draft, records the prompt."""
+    """Stands in for ModelClient. Returns a scripted draft, records the prompt.
 
-    def __init__(self, draft: DraftDossier):
+    Two models are being stood in for, because the agent uses two tiers: the
+    cheap one that reads each page and the strong one that interprets what it
+    kept. ``calls`` holds the synthesis calls, so tests written before the
+    split still read the way they did.
+
+    A test that says nothing about mining gets a miner that keeps the whole
+    page, which is what the agent saw before the split existed. Tests about
+    the split script ``extracts`` instead.
+    """
+
+    def __init__(self, draft: DraftDossier, *, extracts: list[Extract] | None = None):
         self._draft = draft
+        self._extracts = list(extracts) if extracts is not None else None
         self.calls: list[dict] = []
+        self.mining_calls: list[dict] = []
 
     def structured(self, **kwargs):
+        if kwargs.get("schema") is Extract:
+            self.mining_calls.append(kwargs)
+            if self._extracts is not None:
+                return self._extracts[len(self.mining_calls) - 1]
+            return Extract(passages=[_page_under_test(kwargs["user"])])
         self.calls.append(kwargs)
         return self._draft
+
+
+def _page_under_test(mining_prompt: str) -> str:
+    """The page body out of a mining prompt: question, header, then the page."""
+    return mining_prompt.split("\n\n", 2)[2]
 
 
 def a_result(url: str = "https://example.com/a", body: str = CLINIC_BODY) -> SearchResult:
@@ -138,6 +162,88 @@ def test_a_derivations_residual_uncertainty_reaches_the_dossier():
     result = an_agent(search, FakeModel(draft), store).research(topic="t", founder_id=founder)
 
     assert result.dossier.market_size.uncertainty == "assumes every clinic buys software"
+
+
+BOILERPLATE = "Accept all cookies to continue browsing this site."
+
+
+def test_the_pages_are_read_on_the_cheap_tier_and_interpreted_on_the_strong_one():
+    # Spec section 5. Reading forty pages is bulk work; deciding what they add
+    # up to is not. The split is what keeps a run affordable enough to do daily.
+    search = FakeSearch(a_result())
+    model = FakeModel(a_draft())
+
+    an_agent(search, model).research(topic="t", founder_id=uuid.uuid4())
+
+    assert [call["tier"] for call in model.mining_calls] == [Tier.CHEAP]
+    assert [call["tier"] for call in model.calls] == [Tier.STRONG]
+
+
+def test_the_strong_model_is_shown_what_was_mined_rather_than_the_whole_page():
+    search = FakeSearch(a_result(body=f"{BOILERPLATE} {CLINIC_BODY}"))
+    model = FakeModel(a_draft(), extracts=[Extract(passages=[CLINIC_BODY])])
+
+    an_agent(search, model).research(topic="t", founder_id=uuid.uuid4())
+
+    prompt = model.calls[0]["user"]
+    assert CLINIC_BODY in prompt
+    assert BOILERPLATE not in prompt
+
+
+def test_a_quote_from_a_mined_passage_is_still_checked_against_the_full_page():
+    # The invariant that makes the split safe: the strong model reads an
+    # extract, but its quotes are verified against the page as fetched. Mining
+    # can lose text; it can never launder a quote into one.
+    store = InMemoryStore()
+    founder = store.ensure_founder("f")
+    search = FakeSearch(a_result(body=f"{BOILERPLATE} {CLINIC_BODY}"))
+    model = FakeModel(a_draft(), extracts=[Extract(passages=[CLINIC_BODY])])
+
+    result = an_agent(search, model, store).research(topic="t", founder_id=founder)
+
+    assert [f.claim for f in result.dossier.findings] == ["clinics spend about $1,200 a year"]
+    assert result.discarded == []
+
+
+def test_how_much_the_mining_pass_saved_is_reported():
+    # Spec section 5 expects the split to move most token volume to the cheap
+    # tier, and calls that a forecast rather than a measurement. It stops being
+    # a forecast when the run says what it dropped.
+    search = FakeSearch(a_result(body=f"{BOILERPLATE} {CLINIC_BODY}"))
+    model = FakeModel(a_draft(), extracts=[Extract(passages=[CLINIC_BODY])])
+
+    result = an_agent(search, model).research(topic="t", founder_id=uuid.uuid4())
+
+    assert result.mining.share_kept < 1.0
+    assert result.mining.read == len(f"{BOILERPLATE} {CLINIC_BODY}")
+
+
+def test_a_page_the_miner_found_nothing_in_is_left_out_of_the_synthesis():
+    search = FakeSearch(a_result(), a_result(url="https://example.com/b", body=COUNT_BODY))
+    model = FakeModel(a_draft(), extracts=[Extract(passages=[CLINIC_BODY]), Extract(passages=[])])
+
+    an_agent(search, model).research(topic="t", founder_id=uuid.uuid4())
+
+    assert COUNT_BODY not in model.calls[0]["user"]
+
+
+def test_the_source_list_still_numbers_every_page_the_run_fetched():
+    # A page mined to nothing is still a page this run read, and dropping it
+    # from the numbering would shift every index below it — turning citation
+    # by index, the mechanism that makes fabrication inexpressible, into a
+    # mechanism that silently mis-attributes.
+    store = InMemoryStore()
+    founder = store.ensure_founder("f")
+    search = FakeSearch(a_result(url="https://example.com/skipped", body=COUNT_BODY), a_result())
+    model = FakeModel(a_draft(), extracts=[Extract(passages=[]), Extract(passages=[CLINIC_BODY])])
+
+    result = an_agent(search, model, store).research(topic="t", founder_id=founder)
+
+    assert [s.url for s in result.dossier.sources] == [
+        "https://example.com/skipped",
+        "https://example.com/a",
+    ]
+    assert "[2]" in model.calls[0]["user"]
 
 
 def test_the_topic_is_searched_for():

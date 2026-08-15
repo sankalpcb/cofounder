@@ -14,10 +14,16 @@ specific to it: its own draft schema, its own prompt, its own report type.
 
 What deliberately does *not* live here: what a specialist searches for, and
 what it does with what survives. Those are the parts that differ.
+
+The mining pass at the bottom of this module is the same story told about
+tokens instead of trust. Spec section 5 puts bulk reading on the cheap tier and
+judgement on the strong one, and reading is the part that scales with the
+number of pages.
 """
 
 import uuid
 from collections.abc import Mapping, Sequence
+from dataclasses import dataclass, field
 from typing import Protocol
 
 from pydantic import BaseModel, Field
@@ -26,6 +32,7 @@ from founder.agents.contracts import Citation, Direction, Finding, Source, Stren
 from founder.agents.evidence import STRENGTH_RUBRIC
 from founder.agents.groundedness import quote_is_supported
 from founder.memory.slice import MemorySlice
+from founder.models import Capability, Tier
 from founder.tools.search import SearchResult
 
 
@@ -158,6 +165,124 @@ def number_sources(sources: Sequence[Source], bodies: Mapping[uuid.UUID, str]) -
         f"[{index}] {source.url}\n{bodies.get(source.id, '')}"
         for index, source in enumerate(sources, start=1)
     )
+
+
+# --------------------------------------------------------------------------
+# Mining: the cheap half of the cheap/strong split.
+#
+# Reading forty pages is bulk work and interpreting them is not (spec section
+# 5), so a cheap model reads each page for the spans that bear on the question
+# and the strong model then works from those spans alone.
+#
+# The saving is real only if the spans are real. A miner that paraphrases
+# would hand the strong model text that reads like the source but is not in
+# it, every quote drawn from it would fail verification downstream, and the
+# run would come back empty for a reason nobody could see. So every passage is
+# checked against the cached page with the same comparison tier 3 uses, and a
+# source whose passages do not survive that check keeps its full text.
+# --------------------------------------------------------------------------
+
+
+class Extract(BaseModel):
+    """One cheap-tier read of one page."""
+
+    passages: list[str] = Field(
+        description=(
+            "the spans of this page that bear on the question, each copied "
+            "character for character from the page. Do not summarise, rephrase, "
+            "correct or join them up — a span that is not in the page verbatim is "
+            "discarded. Return an empty list if the page has nothing to do with "
+            "the question; that is a useful answer, not a failure"
+        )
+    )
+
+
+MINING_PROMPT = """You are pulling the relevant parts out of a web page for an \
+analyst who will not see the rest of it.
+
+Rules:
+- Copy spans verbatim. Every character, including numbers, units and currency. \
+A span you have tidied up is a span that will be thrown away.
+- Keep whole sentences, and keep the sentence around a figure — a number with \
+no sentence around it cannot be cited.
+- Keep anything that bears on the question, including anything that cuts \
+against it. You are not deciding what the answer is.
+- Drop navigation, cookie notices, subscription prompts and boilerplate.
+- If the page does not speak to the question at all, return no passages."""
+
+#: What separates the kept spans in the text the strong model is shown. The
+#: gap is deliberate: consecutive passages are usually not consecutive in the
+#: page, and running them together would invite a quote that spans the join
+#: and exists in no source.
+_PASSAGE_SEPARATOR = "\n\n[...]\n\n"
+
+
+@dataclass(frozen=True)
+class Mining:
+    """What the strong model will be shown, and what it cost to get there."""
+
+    #: Source id to the text the synthesis prompt should use for it.
+    reading: dict[uuid.UUID, str] = field(default_factory=dict)
+    #: Sources whose passages did not survive the verbatim check, and so kept
+    #: their full text. A long list here means the cheap tier is too cheap.
+    fell_back: list[uuid.UUID] = field(default_factory=list)
+    #: Sources the miner found nothing relevant in. This is where the saving
+    #: comes from, so it is reported rather than inferred from a size drop.
+    skipped: list[uuid.UUID] = field(default_factory=list)
+    #: Characters of page text read, and characters carried forward.
+    read: int = 0
+    kept: int = 0
+
+    @property
+    def share_kept(self) -> float:
+        """Fraction of the page text that reached the strong model."""
+        return self.kept / self.read if self.read else 0.0
+
+
+def mine(
+    *,
+    model: Model,
+    query: str,
+    sources: Sequence[Source],
+    bodies: Mapping[uuid.UUID, str],
+) -> Mining:
+    """Read every source on the cheap tier, keeping only what it can quote."""
+    reading: dict[uuid.UUID, str] = {}
+    fell_back: list[uuid.UUID] = []
+    skipped: list[uuid.UUID] = []
+    read = kept = 0
+
+    for source in sources:
+        body = bodies.get(source.id, "")
+        read += len(body)
+
+        extract = model.structured(
+            tier=Tier.CHEAP,
+            schema=Extract,
+            system=MINING_PROMPT,
+            user=f"Question: {query}\n\nPage ({source.url}):\n\n{body}",
+            requires={Capability.STRUCTURED_OUTPUT},
+        )
+
+        supported = [p for p in extract.passages if quote_is_supported(p, body)]
+
+        if not extract.passages:
+            skipped.append(source.id)
+            continue
+
+        if not supported:
+            # Every span was invented or reworded. The page itself is still
+            # good, so it travels in full rather than being lost to a bad read.
+            reading[source.id] = body
+            fell_back.append(source.id)
+            kept += len(body)
+            continue
+
+        text = _PASSAGE_SEPARATOR.join(supported)
+        reading[source.id] = text
+        kept += len(text)
+
+    return Mining(reading=reading, fell_back=fell_back, skipped=skipped, read=read, kept=kept)
 
 
 def context_block(memory: MemorySlice | None) -> str:

@@ -108,6 +108,61 @@ def test_an_empty_profile_costs_nothing_because_the_model_is_never_called():
     assert search.queries == []
 
 
+def test_a_profile_with_facts_but_no_edge_in_them_also_returns_questions():
+    # Found by the tier-5 scenario for this agent. Emptiness was the only case
+    # guarded, and it is not the case that actually happens: a founder who has
+    # said what they have saved and when they can work has a profile that is
+    # non-empty, citable, and grounds nothing. Every proposal would point at a
+    # real fact and none of them would be about this founder, which is exactly
+    # what generic slop looks like once the type is satisfied.
+    model = FakeModel(a_draft())
+    memory = MemorySlice(
+        profile=[
+            a_fact(FactKind.CAPITAL, "about 6 months of runway saved"),
+            a_fact(FactKind.CONSTRAINT, "can only work evenings and weekends"),
+        ]
+    )
+
+    result = an_agent(FakeSearch(a_result()), model).ideate(
+        founder_id=uuid.uuid4(), memory=memory
+    )
+
+    assert result.report.proposals == []
+    assert result.report.questions != []
+    assert model.calls == []
+
+
+@pytest.mark.parametrize("kind", [FactKind.SKILL, FactKind.NETWORK, FactKind.OBSESSION])
+def test_one_fact_of_a_kind_that_can_be_an_edge_is_enough_to_proceed(kind):
+    # The bar is a kind of fact, not a count of them. A count would be an
+    # arbitrary number nobody could defend; the kinds come from what the
+    # output schema has to point at — what this founder can do, who they can
+    # reach, what they keep returning to.
+    result = an_agent(FakeSearch(a_result()), FakeModel(a_draft())).ideate(
+        founder_id=uuid.uuid4(),
+        memory=MemorySlice(profile=[a_fact(kind, "something specific to them")]),
+    )
+
+    assert result.report.proposals != []
+
+
+def test_a_question_the_founder_already_answered_is_not_asked_again():
+    # Asking all five openers again would re-ask what they already told us,
+    # which reads as not having listened — a worse failure than the one being
+    # avoided, because they did answer.
+    from founder.agents.onboarding import OPENING_QUESTIONS
+
+    capital_question = next(q for kind, q in OPENING_QUESTIONS if kind is FactKind.CAPITAL)
+
+    result = an_agent(FakeSearch(a_result()), FakeModel(a_draft())).ideate(
+        founder_id=uuid.uuid4(),
+        memory=MemorySlice(profile=[a_fact(FactKind.CAPITAL, "6 months of runway")]),
+    )
+
+    assert capital_question not in result.report.questions
+    assert result.report.questions != []
+
+
 def test_a_populated_profile_gets_proposals():
     result = an_agent(FakeSearch(a_result()), FakeModel(a_draft())).ideate(
         founder_id=uuid.uuid4(), memory=MemorySlice(profile=[a_fact()])

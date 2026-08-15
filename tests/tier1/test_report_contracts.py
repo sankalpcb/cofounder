@@ -66,3 +66,21 @@ def test_market_size_accepts_a_fully_sourced_derivation():
 def test_market_size_rejects_a_range_missing_its_uncertainty_statement():
     with pytest.raises(ValidationError):
         MarketSize(low=1e8, high=4e8)
+
+
+def test_a_range_whose_bounds_are_equal_is_a_point_estimate_and_is_rejected():
+    # Found by the tier-5 scenario for Market Research. The rule was written
+    # as "a derivation or a range", and low == high satisfies the letter of
+    # that while being exactly the thing it forbids: a single confident number
+    # with a second copy of itself for cover.
+    with pytest.raises(ValidationError, match="point estimate"):
+        MarketSize(low=4.2e8, high=4.2e8, uncertainty="hard to say")
+
+
+def test_a_range_running_backwards_is_rejected():
+    with pytest.raises(ValidationError, match="point estimate|low"):
+        MarketSize(low=4e8, high=1e8, uncertainty="hard to say")
+
+
+def test_a_range_with_distinct_bounds_is_still_fine():
+    assert MarketSize(low=1e8, high=4e8, uncertainty="no public data").is_estimate_only

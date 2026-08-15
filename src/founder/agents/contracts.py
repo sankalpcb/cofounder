@@ -105,6 +105,15 @@ class MarketSizeShape(BaseModel):
             )
         if self._derivation() is None and not self.uncertainty:
             raise ValueError("a range must state why the figure is uncertain")
+        if has_range and self._derivation() is None and self.low >= self.high:
+            # "A derivation or a range" is satisfied to the letter by low ==
+            # high, which is a point estimate with a second copy of itself for
+            # cover — the exact thing the rule exists to forbid. A range
+            # running backwards is the same failure with the numbers swapped.
+            raise ValueError(
+                f"low {self.low} and high {self.high} are not a range: a point estimate "
+                f"cannot be made honest by writing it twice"
+            )
         return self
 
     @property

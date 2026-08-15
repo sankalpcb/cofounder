@@ -25,6 +25,17 @@ tier-5 test for this agent (spec section 6), and it is also the honest
 behaviour: the alternative to grounding an idea in this founder is not
 grounding it in a worse founder, it is admitting the system does not yet know
 who it is talking to.
+
+"Thin" originally meant empty, and the tier-5 scenario is what showed that
+emptiness is not the case that happens. A founder who has answered two of the
+five opening questions — what they have saved, when they can work — has a
+profile that is non-empty, citable, and grounds nothing. Every proposal would
+point at a real fact and none of them would be about this founder. So the bar
+is a *kind* of fact rather than a count of them: a count would be an arbitrary
+number nobody could defend, while the kinds fall out of what the output has to
+say. ``why_this_founder`` needs something they can do or keep returning to,
+and ``first_customer`` needs someone they can reach. Runway and working hours
+say what a founder can spend, not what they can do that others cannot.
 """
 
 import uuid
@@ -60,6 +71,12 @@ IdeationError = SourcingError
 #: questions about the same five things would drift, and the founder would be
 #: asked the same thing in two voices.
 from founder.agents.onboarding import OPENING_QUESTIONS  # noqa: E402
+
+#: The kinds of fact a proposal can actually stand on. Capital and constraint
+#: facts are real and worth having — they shape what is buildable — but an
+#: idea resting on one is an idea resting on this founder's bank balance,
+#: which is not an edge. See the module docstring.
+EDGE_KINDS = frozenset({FactKind.SKILL, FactKind.NETWORK, FactKind.OBSESSION})
 
 
 class DraftProposal(BaseModel):
@@ -159,12 +176,12 @@ class Ideation:
         in mind. Without it the query is built from what they are obsessed
         with, which is the closest thing memory has to that intent.
         """
-        # An empty profile is the only case that needs a threshold, and it
-        # needs no arbitrary one: with no facts, every proposal would have to
-        # point at a fact that does not exist, so proposing *is* inventing.
-        # With even one, the pointer is real and the type does the rest.
-        if not memory.profile:
-            return _needs_a_profile()
+        # A pointer at a real fact is not the same as an edge. Without a fact
+        # of a kind a proposal could stand on, every idea would cite something
+        # true about this founder that says nothing about what they can do —
+        # so asking is the honest move, and it costs nothing.
+        if not any(fact.kind in EDGE_KINDS for fact in memory.profile):
+            return _needs_an_edge(memory.profile)
 
         sources, bodies = gather(
             search=self._search,
@@ -237,15 +254,24 @@ def _edge(drafted: DraftProposal, facts: Sequence[ProfileFact]) -> FoundersEdge:
     return FoundersEdge(fact_id=fact.id, fact_value=fact.value, why=drafted.why_this_founder)
 
 
-def _needs_a_profile() -> IdeationResult:
-    """Ask, rather than invent. No model call — asking costs nothing."""
+def _needs_an_edge(known: Sequence[ProfileFact]) -> IdeationResult:
+    """Ask, rather than invent. No model call — asking costs nothing.
+
+    Only the questions whose kind is still unanswered. Re-asking what the
+    founder has already told us reads as not having listened, which is a worse
+    failure than the one being avoided: they answered, and the system behaved
+    as though they had not.
+    """
+    answered = {fact.kind for fact in known}
     return IdeationResult(
         report=IdeaProposals(
             findings=[],
             sources=[],
             confidence=0.0,
             proposals=[],
-            questions=[question for _, question in OPENING_QUESTIONS],
+            questions=[
+                question for kind, question in OPENING_QUESTIONS if kind not in answered
+            ],
         )
     )
 

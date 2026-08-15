@@ -38,11 +38,14 @@ jobs:
         with:
           enable-cache: true
 
-      - name: Apply migrations
-        run: psql "$DATABASE_URL" -f migrations/001_initial.sql
-
       - name: Install
         run: uv sync --all-extras --dev
+
+      # The command, not psql against a named file: a workflow that applies
+      # migrations its own way stops testing the path developers use, and
+      # would have to be edited every time a migration is added.
+      - name: Apply migrations
+        run: uv run founder migrate
 
       # -m 'not live' is already the default in pyproject; stated here so the
       # exclusion is visible at the point where money would be spent.

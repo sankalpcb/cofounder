@@ -8,7 +8,6 @@ entry point later builds the same objects and calls the same sessions.
 import os
 import uuid
 
-import click
 import typer
 
 from founder.agents.onboarding import DEFAULT_MAX_QUESTIONS, Abandoned, Onboarding
@@ -128,7 +127,11 @@ def onboard(
             # Blank is a valid answer: a founder who does not want to answer a
             # question should move past it rather than invent something.
             return typer.prompt(">", default="", show_default=False, prompt_suffix=" ")
-        except (click.Abort, EOFError):
+        # ``typer.Abort``, not ``click.Abort``: Typer vendors its own copy of
+        # click, so the Abort raised by typer.prompt is a different class from
+        # the one the standalone click package exports. Catching the wrong one
+        # is silent -- the interview just dies with Typer's bare "Aborted."
+        except (typer.Abort, EOFError):
             # Ctrl-C or Ctrl-D ends the interview; it does not discard it.
             # Everything answered so far is already stored.
             raise Abandoned from None

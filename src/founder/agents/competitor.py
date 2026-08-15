@@ -1,0 +1,231 @@
+"""Competitor — map who exists, what they charge, where the gap is.
+
+Brief: spec section 4.3. The named failure mode is **"no competitors found"**,
+which is almost never a finding. It is usually a research failure, and
+occasionally evidence that nobody wants the thing — and those two readings
+point in opposite directions, so reporting an open field when the truth is
+either one is the expensive mistake.
+
+The graveyard is what separates them. A space with live competitors is
+crowded; a space with only dead ones has been tried and does not work; a space
+with neither has not been searched properly. So ``graveyard`` is a required
+part of the map rather than a nice extra, and a run that comes back with
+nothing alive *and* nothing dead reports itself as under-searched instead of
+as an opportunity.
+
+The re-dispatch that follows is the caller's decision, not this agent's. An
+agent that retried itself would hide how hard it had to look.
+"""
+
+import uuid
+from dataclasses import dataclass, field
+
+from pydantic import BaseModel, Field
+
+from founder.agents.contracts import Competitor, CompetitorMap, Finding, GraveyardEntry
+from founder.agents.groundedness import quote_is_supported
+from founder.agents.sourcing import (
+    DraftCitation,
+    DraftFinding,
+    Model,
+    Search,
+    SourcingError,
+    Store,
+    gather,
+    number_sources,
+    resolve,
+    verify,
+)
+from founder.memory.slice import MemorySlice
+from founder.models import Capability, Tier
+
+AGENT_NAME = "competitor"
+
+CompetitorError = SourcingError
+
+
+class DraftCompetitor(BaseModel):
+    name: str = Field(min_length=1)
+    what_they_do: str = Field(min_length=1)
+    pricing: str | None = Field(
+        default=None,
+        description=(
+            "what they charge, if a source says. Null when no source does — an "
+            "invented price is worse than an admitted gap"
+        ),
+    )
+    citation: DraftCitation
+
+
+class DraftGraveyardEntry(BaseModel):
+    name: str = Field(min_length=1)
+    fate: str = Field(
+        min_length=1, description="what happened to them — shut down, acquired, pivoted — and why"
+    )
+    citation: DraftCitation
+
+
+class DraftCompetitorMap(BaseModel):
+    """What the model is asked for. See spec section 4.3."""
+
+    findings: list[DraftFinding] = Field(default_factory=list)
+    competitors: list[DraftCompetitor] = Field(
+        description="companies currently doing this or close to it, each cited"
+    )
+    graveyard: list[DraftGraveyardEntry] = Field(
+        description=(
+            "companies that tried this and stopped — shut down, acquired for parts, or "
+            "pivoted away. Required thinking: an empty graveyard alongside no live "
+            "competitors means the search failed, not that the field is open"
+        )
+    )
+    pricing_bands: list[str] = Field(
+        description="the price points this market clusters at, as ranges with what sits in each"
+    )
+    positioning_gaps: list[str] = Field(
+        description="what nobody in the list above is doing, and who is underserved by that"
+    )
+    moat_assessment: str = Field(
+        min_length=1,
+        description=(
+            "what would stop the incumbents copying a new entrant within a year. "
+            "'Nothing obvious' is a legitimate and useful answer"
+        ),
+    )
+    confidence: float = Field(ge=0.0, le=1.0)
+    open_questions: list[str] = Field(default_factory=list)
+
+
+@dataclass(frozen=True)
+class CompetitorResult:
+    map: CompetitorMap
+    discarded: list[Finding] = field(default_factory=list)
+    #: Entries dropped because their quote was not in the page they cited.
+    dropped_entries: list[str] = field(default_factory=list)
+
+    @property
+    def under_searched(self) -> bool:
+        return self.map.looks_under_searched
+
+
+SYSTEM_PROMPT = """You are mapping the competitive landscape for an idea, from \
+numbered sources.
+
+Rules:
+- Every competitor and every graveyard entry cites a source by number, with a \
+quote copied verbatim from it. Quotes are checked; an invented one drops the \
+entry.
+- "No competitors" is almost never true. If you cannot find live ones, look \
+harder for dead ones: companies that tried this and shut down, got acquired \
+for parts, or pivoted away. A field with neither has not been searched, and \
+saying so is more useful than reporting an open goal.
+- Do not invent pricing. Leave it null unless a source states it.
+- Positioning gaps must be things nobody in your own list is doing. A gap you \
+name while listing a company that fills it is not a gap."""
+
+
+class CompetitorAgent:
+    """Map the competition. Spec section 4.3."""
+
+    def __init__(self, *, search: Search, model: Model, store: Store) -> None:
+        self._search = search
+        self._model = model
+        self._store = store
+
+    def map_competition(
+        self,
+        *,
+        idea: str,
+        founder_id: uuid.UUID,
+        memory: MemorySlice | None = None,
+        max_results: int = 8,
+        broaden: bool = False,
+    ) -> CompetitorResult:
+        """Map who is in this space.
+
+        ``broaden`` widens the query for a re-dispatch after an under-searched
+        run. It is a parameter rather than an internal retry so that the
+        caller — and the founder reading the output — can tell a thorough
+        first pass from a second attempt.
+        """
+        sources, bodies = gather(
+            search=self._search,
+            store=self._store,
+            query=competitor_query(idea, broaden=broaden),
+            founder_id=founder_id,
+            max_results=max_results,
+        )
+        draft = self._model.structured(
+            tier=Tier.STRONG,
+            schema=DraftCompetitorMap,
+            system=SYSTEM_PROMPT,
+            user=_prompt(idea, sources, bodies, memory),
+            requires={Capability.STRUCTURED_OUTPUT, Capability.LONG_CONTEXT},
+        )
+        return self._assemble(draft, sources, bodies)
+
+    def _assemble(self, draft: DraftCompetitorMap, sources, bodies) -> CompetitorResult:
+        kept, discarded = verify(draft.findings, sources, bodies)
+        dropped: list[str] = []
+
+        competitors = []
+        for drafted in draft.competitors:
+            citation = resolve(drafted.citation, sources)
+            if not quote_is_supported(citation.quote, bodies.get(citation.source_id, "")):
+                dropped.append(drafted.name)
+                continue
+            competitors.append(
+                Competitor(
+                    name=drafted.name,
+                    what_they_do=drafted.what_they_do,
+                    pricing=drafted.pricing,
+                    citation=citation,
+                )
+            )
+
+        graveyard = []
+        for drafted in draft.graveyard:
+            citation = resolve(drafted.citation, sources)
+            if not quote_is_supported(citation.quote, bodies.get(citation.source_id, "")):
+                dropped.append(drafted.name)
+                continue
+            graveyard.append(
+                GraveyardEntry(name=drafted.name, fate=drafted.fate, citation=citation)
+            )
+
+        return CompetitorResult(
+            map=CompetitorMap(
+                findings=kept,
+                sources=sources,
+                confidence=draft.confidence,
+                open_questions=draft.open_questions,
+                competitors=competitors,
+                pricing_bands=draft.pricing_bands,
+                positioning_gaps=draft.positioning_gaps,
+                graveyard=graveyard,
+                moat_assessment=draft.moat_assessment,
+            ),
+            discarded=discarded,
+            dropped_entries=dropped,
+        )
+
+
+def competitor_query(idea: str, *, broaden: bool = False) -> str:
+    """What to search for. The second pass asks a different question.
+
+    Repeating a query that already came back empty would return the same
+    nothing. The broadened form drops the idea's own framing — which is
+    usually what made it look novel — and hunts for the adjacent and the dead.
+    """
+    if broaden:
+        return f"{idea} alternatives incumbents startups that shut down or pivoted in this space"
+    return f"{idea} competitors pricing alternatives"
+
+
+def _prompt(idea: str, sources, bodies, memory: MemorySlice | None) -> str:
+    from founder.agents.sourcing import context_block
+
+    return (
+        f"{context_block(memory)}Idea: {idea}\n\n"
+        f"Sources:\n\n{number_sources(sources, bodies)}"
+    )

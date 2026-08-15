@@ -1,18 +1,14 @@
 """Market Research — the first specialist, and the shape the rest follow.
 
 Brief, tools, output schema, and one named failure mode the design fights
-directly. Here that failure mode is the confident unsourced number, and three
-mechanisms fight it:
+directly. Here that failure mode is the confident unsourced number.
 
-1. The model cites sources by **index**, never by id. Indices are resolved
-   against pages this run actually fetched, so a fabricated citation is not a
-   thing the model can express — it has no way to spell an id that did not
-   come from a real page.
-2. Every quote is checked against the cached page text before the claim is
-   allowed into the dossier.
-3. The arithmetic behind a market size is recomputed here rather than trusted,
-   because a plausible-looking multiplication is exactly what a model gets
-   subtly wrong.
+Two of the three mechanisms that fight it are now shared with every other
+sourced specialist and live in ``sourcing.py``: citation by index rather than
+by id, and quote verification against cached page text. The third is specific
+to this agent — the arithmetic behind a market size is recomputed here rather
+than trusted, because a plausible-looking multiplication is exactly what a
+model gets subtly wrong.
 """
 
 import ast
@@ -21,76 +17,59 @@ import re
 import uuid
 from collections.abc import Sequence
 from dataclasses import dataclass, field
-from typing import Protocol
 
 from pydantic import BaseModel, Field
 
 from founder.agents.contracts import (
-    Citation,
     Derivation,
     DerivationInput,
-    Direction,
     Finding,
     MarketSize,
     MarketSizeShape,
     ResearchDossier,
     Source,
-    Strength,
 )
 from founder.agents.groundedness import quote_is_supported
+from founder.agents.sourcing import (
+    ABSOLUTE_UNITS,
+    DraftCitation,
+    DraftFinding,
+    Model,
+    Search,
+    SourcingError,
+    context_block,
+    gather,
+    number_sources,
+    resolve,
+    verify,
+)
 from founder.memory.slice import MemorySlice
 from founder.memory.store import MemoryStore
 from founder.models import Capability, Tier
-from founder.tools.search import SearchResult
 
+#: This agent's failures are sourcing failures, so they are the same exception.
+#: An alias rather than a subclass: callers already catch ``ResearchError``,
+#: and a subclass would mean a citation raised from shared code no longer
+#: matched the name the CLI handles.
+ResearchError = SourcingError
 
-class ResearchError(Exception):
-    """Raised when a run cannot produce an honestly sourced dossier."""
-
-
-# --------------------------------------------------------------------------
-# Model-facing draft types.
-#
-# These mirror the report contracts with one difference: citations are integer
-# indices into the numbered sources in the prompt. That single substitution is
-# what makes a fabricated source id impossible rather than merely detectable.
-# --------------------------------------------------------------------------
-
-
-class DraftCitation(BaseModel):
-    source: int = Field(ge=1, description="1-based index of the numbered source")
-    quote: str = Field(min_length=1, description="text copied verbatim from that source")
-
-
-class DraftFinding(BaseModel):
-    claim: str = Field(min_length=1)
-    citations: list[DraftCitation] = Field(min_length=1)
-    direction: Direction = Field(
-        description=(
-            "whether this claim is good news for the idea being researched, bad news, "
-            "or neither. Neutral is a real answer; most market facts are neutral"
-        )
-    )
-    strength: Strength = Field(
-        description=(
-            "anecdote for one person's experience, signal for aggregated or indirect "
-            "measurement, proof for a direct measurement of the thing itself"
-        )
-    )
-
-
-#: Sources quote money as "1.82B" or "$4.5 million". A model copying that
-#: shorthand into a float silently changes the figure by orders of magnitude,
-#: so every numeric field says which form it wants.
-_ABSOLUTE_UNITS = (
-    "absolute units, never abbreviated: write 1820000000 for 1.82 billion, "
-    "not 1.82"
-)
+__all__ = [
+    "DraftCitation",
+    "DraftDerivation",
+    "DraftDerivationInput",
+    "DraftDossier",
+    "DraftFinding",
+    "DraftMarketSize",
+    "MarketResearch",
+    "ResearchError",
+    "ResearchResult",
+    "evaluate",
+]
 
 
 class DraftDerivationInput(BaseModel):
     name: str = Field(min_length=1)
-    value: float = Field(description=f"the input's value in {_ABSOLUTE_UNITS}")
+    value: float = Field(description=f"the input's value in {ABSOLUTE_UNITS}")
     citation: DraftCitation
 
 
@@ -117,10 +96,10 @@ class DraftMarketSize(MarketSizeShape):
         default=None, description="preferred: a calculation whose every input is sourced"
     )
     low: float | None = Field(
-        default=None, description=f"lower bound when no derivation is possible, in {_ABSOLUTE_UNITS}"
+        default=None, description=f"lower bound when no derivation is possible, in {ABSOLUTE_UNITS}"
     )
     high: float | None = Field(
-        default=None, description=f"upper bound when no derivation is possible, in {_ABSOLUTE_UNITS}"
+        default=None, description=f"upper bound when no derivation is possible, in {ABSOLUTE_UNITS}"
     )
     uncertainty: str = Field(
         min_length=1,
@@ -150,14 +129,6 @@ class ResearchResult:
 
     dossier: ResearchDossier
     discarded: list[Finding] = field(default_factory=list)
-
-
-class Search(Protocol):
-    def search(self, query: str, *, max_results: int = 5) -> list[SearchResult]: ...
-
-
-class Model(Protocol):
-    def structured(self, **kwargs): ...
 
 
 SYSTEM_PROMPT = """You are a market research analyst. You are given numbered \
@@ -201,7 +172,13 @@ class MarketResearch:
         changes which risks are worth naming and which incumbents matter; it
         can never support a claim, because a claim is supported by a source.
         """
-        sources, bodies = self._gather(topic, founder_id, max_results)
+        sources, bodies = gather(
+            search=self._search,
+            store=self._store,
+            query=topic,
+            founder_id=founder_id,
+            max_results=max_results,
+        )
         draft = self._model.structured(
             tier=Tier.STRONG,
             schema=DraftDossier,
@@ -211,47 +188,10 @@ class MarketResearch:
         )
         return self._assemble(draft, sources, bodies)
 
-    def _gather(
-        self, topic: str, founder_id: uuid.UUID, max_results: int
-    ) -> tuple[list[Source], dict[uuid.UUID, str]]:
-        """Search, then cache every result so its text can back a citation later."""
-        results = self._search.search(topic, max_results=max_results)
-        if not results:
-            # Prompting with no sources invites the model to answer from
-            # memory, which is precisely the output this agent exists to avoid.
-            raise ResearchError(f"search returned no sources for {topic!r}")
-
-        sources: list[Source] = []
-        bodies: dict[uuid.UUID, str] = {}
-        for result in results:
-            source = self._store.save_source(
-                founder_id=founder_id, url=result.url, title=result.title, body=result.body
-            )
-            sources.append(source)
-            bodies[source.id] = result.body
-        return sources, bodies
-
     def _assemble(
         self, draft: DraftDossier, sources: list[Source], bodies: dict[uuid.UUID, str]
     ) -> ResearchResult:
-        kept: list[Finding] = []
-        discarded: list[Finding] = []
-
-        for draft_finding in draft.findings:
-            citations = [_resolve(citation, sources) for citation in draft_finding.citations]
-            supported = [c for c in citations if quote_is_supported(c.quote, bodies.get(c.source_id, ""))]
-            finding = Finding(
-                claim=draft_finding.claim,
-                citations=supported or citations,
-                direction=draft_finding.direction,
-                strength=draft_finding.strength,
-            )
-            if supported:
-                kept.append(finding)
-            else:
-                # Recorded rather than dropped silently: a run that invents
-                # half its claims should be visible as such.
-                discarded.append(finding)
+        kept, discarded = verify(draft.findings, sources, bodies)
 
         dossier = ResearchDossier(
             findings=kept,
@@ -264,15 +204,6 @@ class MarketResearch:
             risks=draft.risks,
         )
         return ResearchResult(dossier=dossier, discarded=discarded)
-
-
-def _resolve(citation: DraftCitation, sources: Sequence[Source]) -> Citation:
-    """Turn a 1-based source index into the id of a page this run fetched."""
-    if citation.source > len(sources):
-        raise ResearchError(
-            f"citation points at source {citation.source} but only {len(sources)} were provided"
-        )
-    return Citation(source_id=sources[citation.source - 1].id, quote=citation.quote)
 
 
 def _market_size(
@@ -288,7 +219,7 @@ def _market_size(
 
     inputs = []
     for draft_input in draft.derivation.inputs:
-        citation = _resolve(draft_input.citation, sources)
+        citation = resolve(draft_input.citation, sources)
         if not quote_is_supported(citation.quote, bodies.get(citation.source_id, "")):
             raise ResearchError(
                 f"market size input {draft_input.name!r} is not supported by its source: "
@@ -367,12 +298,12 @@ def _prompt(
     bodies: dict[uuid.UUID, str],
     memory: MemorySlice | None = None,
 ) -> str:
-    """Number the sources so the model can cite them without inventing ids."""
-    numbered = "\n\n".join(
-        f"[{index}] {source.url}\n{bodies.get(source.id, '')}"
-        for index, source in enumerate(sources, start=1)
+    """Memory first, sources last.
+
+    The sources are long, and the last thing in a prompt is the thing a model
+    treats as the material to work on.
+    """
+    return (
+        f"{context_block(memory)}Research topic: {topic}\n\n"
+        f"Sources:\n\n{number_sources(sources, bodies)}"
     )
-    # Memory goes first and sources last: the sources are long, and the last
-    # thing in a prompt is the thing a model treats as the material to work on.
-    context = f"{memory.render()}\n\n" if memory is not None and not memory.is_empty else ""
-    return f"{context}Research topic: {topic}\n\nSources:\n\n{numbered}"

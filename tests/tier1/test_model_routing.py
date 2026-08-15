@@ -1,6 +1,6 @@
 import pytest
 
-from founder.models import Capability, Tier, resolve
+from founder.models import Capability, Lane, Tier, resolve
 
 pytestmark = pytest.mark.tier1
 
@@ -57,3 +57,37 @@ def test_every_tier_supports_structured_output():
     # that cannot be constrained to a schema cannot fill any tier.
     for tier in Tier:
         assert Capability.STRUCTURED_OUTPUT in resolve(tier).capabilities
+
+
+# -- lanes: the Critic must not share blind spots with the orchestrator -----
+
+
+def test_the_contrarian_lane_resolves_to_a_different_model_than_the_default():
+    # Spec 4.6, defence 2. Today both lanes are served by Meta, so this is the
+    # weaker half of that defence — but a Critic on the same *model* as the
+    # orchestrator shares its blind spots exactly, and this is what stops that
+    # happening by accident.
+    assert resolve(Tier.STRONG, lane=Lane.CONTRARIAN).model_id != resolve(Tier.STRONG).model_id
+
+
+def test_the_default_lane_is_what_an_unlaned_call_gets():
+    assert resolve(Tier.STRONG, lane=Lane.DEFAULT) == resolve(Tier.STRONG)
+
+
+def test_the_contrarian_lane_still_honours_capability_requirements():
+    with pytest.raises(ValueError, match="does not support"):
+        resolve(Tier.STRONG, requires={Capability.VISION}, lane=Lane.CONTRARIAN)
+
+
+def test_a_tier_with_no_contrarian_model_falls_back_rather_than_failing():
+    # Only the strong tier has a contrarian entry, because only the Critic
+    # needs one. A cheap-tier call asking for the lane should still get a
+    # model rather than a KeyError.
+    assert resolve(Tier.CHEAP, lane=Lane.CONTRARIAN).model_id == resolve(Tier.CHEAP).model_id
+
+
+def test_the_contrarian_lane_records_which_provider_serves_it():
+    # The unmet half of the defence is measurable rather than assumed: when a
+    # second provider is configured this stops matching, and that is the
+    # signal that 4.6 is finally satisfied in full.
+    assert resolve(Tier.STRONG, lane=Lane.CONTRARIAN).provider == "meta"

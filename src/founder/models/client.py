@@ -15,7 +15,7 @@ from typing import Any, TypeVar
 
 from pydantic import BaseModel, ValidationError
 
-from founder.models.registry import Capability, ModelSpec, Tier, resolve
+from founder.models.registry import Capability, Lane, ModelSpec, Tier, resolve
 
 T = TypeVar("T", bound=BaseModel)
 
@@ -55,14 +55,18 @@ class ModelClient:
         system: str,
         user: str,
         requires: set[Capability] | None = None,
+        lane: Lane = Lane.DEFAULT,
     ) -> T:
         """Call the model filling ``tier`` and return a validated ``schema``.
 
         One retry on a schema violation, with the validation error quoted back:
         models correct a named error far more often than a bare repeat, and a
         second failure is a prompt problem that retrying will not fix.
+
+        ``lane`` is how an agent asks not to share a model with the
+        orchestrator. See ``Lane``.
         """
-        spec = resolve(tier, requires)
+        spec = resolve(tier, requires, lane=lane)
         messages = [
             {"role": "system", "content": system},
             {"role": "user", "content": user},

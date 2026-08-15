@@ -2,20 +2,21 @@
 
 Tiers are capability bands, not specific models. An agent asks for a tier and
 declares the capabilities it needs; the registry returns a model that satisfies
-them, or refuses. This is what keeps agent code free of provider details.
+them, or refuses. This is what keeps agent code free of provider details —
+changing which model fills a band is a change to ``_REGISTRY`` and nothing else.
 """
 
 from dataclasses import dataclass
 from enum import Enum
 
-#: Placeholder standing in for every tier during early implementation.
-#: Replacing this, or fanning the tiers out to distinct models, is a change to
-#: ``_REGISTRY`` below and touches no agent code. See spec section 5.
-PLACEHOLDER_MODEL = "muse-spark-contributor"
+#: Meta's Model API. The older Llama API at api.llama.com was retired in July
+#: 2026 and now returns a sunset response, so nothing should point there.
+META_API_BASE = "https://api.meta.ai/v1"
 
-#: Meta serves the placeholder. LiteLLM routes on "<provider>/<model>", so this
-#: prefix is what makes the id resolvable rather than a bare name.
-PLACEHOLDER_PROVIDER = "meta_llama"
+#: The API is OpenAI-compatible — same chat/completions shape, same
+#: response_format, bearer auth — so it is reached through LiteLLM's openai
+#: adapter aimed at a custom base rather than a provider-specific integration.
+_LITELLM_ADAPTER = "openai"
 
 
 class Tier(Enum):
@@ -38,14 +39,17 @@ class Capability(Enum):
 
 @dataclass(frozen=True)
 class ModelSpec:
-    #: Provider-qualified id, e.g. "meta_llama/muse-spark-contributor".
-    #: This is what LiteLLM is called with.
+    #: Provider-qualified id, e.g. "openai/muse-spark-1.2". What LiteLLM is called with.
     model_id: str
+    #: Who actually serves it, which is not the same as the adapter used to reach it.
     provider: str
+    api_base: str
     capabilities: frozenset[Capability]
 
 
-_PLACEHOLDER_CAPABILITIES = frozenset(
+#: Every muse-spark model reasons before answering and honours a json_schema
+#: response format; none of them accept images.
+_TEXT_CAPABILITIES = frozenset(
     {
         Capability.TOOL_USE,
         Capability.STRUCTURED_OUTPUT,
@@ -54,13 +58,24 @@ _PLACEHOLDER_CAPABILITIES = frozenset(
     }
 )
 
-_REGISTRY: dict[Tier, ModelSpec] = {
-    tier: ModelSpec(
-        model_id=f"{PLACEHOLDER_PROVIDER}/{PLACEHOLDER_MODEL}",
-        provider=PLACEHOLDER_PROVIDER,
-        capabilities=_PLACEHOLDER_CAPABILITIES,
+
+def _meta(model: str) -> ModelSpec:
+    return ModelSpec(
+        model_id=f"{_LITELLM_ADAPTER}/{model}",
+        provider="meta",
+        api_base=META_API_BASE,
+        capabilities=_TEXT_CAPABILITIES,
     )
-    for tier in Tier
+
+
+#: Only three models exist on this API today, so the bands map onto them
+#: directly: newest-and-premium, newest-standard, previous generation. If the
+#: contributor tier turns out not to be the stronger model, this mapping is the
+#: only thing that changes.
+_REGISTRY: dict[Tier, ModelSpec] = {
+    Tier.STRONG: _meta("muse-spark-1.2-contributor"),
+    Tier.MID: _meta("muse-spark-1.2"),
+    Tier.CHEAP: _meta("muse-spark-1.1"),
 }
 
 

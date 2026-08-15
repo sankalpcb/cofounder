@@ -125,15 +125,20 @@ and the adapter selects a model that satisfies them rather than degrading every
 agent to the weakest provider's feature set. A provider that lacks a required
 capability is excluded from routing for that agent, not silently accommodated.
 
-**Current model: `muse-spark-contributor` for every agent and every tier.** This
-is a deliberate placeholder during early implementation — tier routing is built
-and exercised, but all three tiers resolve to the same identifier so no model
-selection work blocks progress on the spine. It is defined as a single constant
-in `models/`; replacing it, or fanning the tiers out to distinct models, is a
-config change and touches no agent code.
+**Current models (resolved 2026-08-16).** The placeholder `muse-spark-contributor`
+named in the original draft does not exist. The real models on Meta's Model API
+are `muse-spark-1.2-contributor`, `muse-spark-1.2` and `muse-spark-1.1`, and the
+tiers map onto them in that order. The API is OpenAI-compatible and lives at
+`https://api.meta.ai/v1`; the older Llama API at `api.llama.com` was retired in
+July 2026. All three are reasoning models — they spend most of a reply on
+reasoning tokens before emitting any content, so the token budget is sized for
+that rather than for the answer alone.
 
-The provider adapter and capability declarations are still built as specified,
-because retrofitting them later would mean reworking every call site.
+The mapping lives in `_REGISTRY` in `models/registry.py`. Changing which model
+fills a band touches no agent code.
+
+The provider adapter and capability declarations are built as specified, because
+retrofitting them later would mean reworking every call site.
 
 ---
 
@@ -380,11 +385,12 @@ weeks. Defences:
 
 Routing is by task shape, not vendor.
 
-> **Current state:** all three tiers resolve to `muse-spark-contributor`. The
-> table below is the target routing, and the tier plumbing is built to it — but
-> until distinct models are chosen, the tier a given agent requests has no
-> behavioural effect. The cost projection at the end of this section is
-> therefore a forecast, not a current measurement.
+> **Current state:** the tiers resolve to `muse-spark-1.2-contributor`,
+> `muse-spark-1.2` and `muse-spark-1.1` respectively, so the tier an agent
+> requests now has a real behavioural effect. Only three models exist on this
+> API, so the cheap/strong split within the research agents is a split across
+> generations rather than across price points; the cost projection at the end of
+> this section remains a forecast, not a measurement.
 
 **Tiers are capability bands, not specific models** — this is what keeps the
 config provider-agnostic. A model qualifies for a tier by meeting its
@@ -546,6 +552,6 @@ and later specialists slot into proven infrastructure.
 | Topology | Supervisor + stateless specialists | Blackboard; sequential pipeline |
 | Stack | Python + LangGraph + LiteLLM + Postgres/pgvector | Claude Agent SDK (provider lock-in); raw hand-rolled loop |
 | Interface | CLI first, API-first orchestrator | Web app day one; chat-app frontend; notebook-only |
-| Provider | Agnostic adapter; `muse-spark-contributor` placeholder for all tiers, to be replaced | Single-provider build; picking real models before the spine exists |
+| Provider | Agnostic adapter; Meta Model API `muse-spark` family across the three tiers | Single-provider build; picking real models before the spine exists |
 | Evals | Parallel with implementation, from first commit | After the system works |
 | Signal Scout | Full spec, built at M4 | Pulled forward to M2; deferred indefinitely; made the centerpiece |

@@ -25,7 +25,7 @@ def build(settings: Settings) -> tuple[MemoryStore, MarketResearch]:
     store = PostgresStore(settings.database_url)
     agent = MarketResearch(
         search=TavilySearch(api_key=settings.tavily_api_key, transport=RequestsTransport()),
-        model=ModelClient(api_key=settings.llama_api_key),
+        model=ModelClient(api_key=settings.meta_api_key),
         store=store,
     )
     return store, agent
@@ -62,11 +62,11 @@ def research(
 
     try:
         settings = load_settings(os.environ)
-        if settings.llama_api_key is None:
+        if settings.meta_api_key is None:
             # Loading tolerates a missing model key because tiers 1-3 never
             # call a model. This command does, so it says which variable is
             # missing now rather than failing inside the provider SDK later.
-            raise ConfigError("missing required configuration: LLAMA_API_KEY")
+            raise ConfigError("missing required configuration: META_API_KEY")
     except ConfigError as exc:
         # Configuration problems are the founder's to fix, so they get a
         # sentence rather than a stack trace.

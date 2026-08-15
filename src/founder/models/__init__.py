@@ -1,6 +1,6 @@
-from founder.models.client import ModelClient, ModelError
+from founder.models.client import MAX_COMPLETION_TOKENS, ModelClient, ModelError
 from founder.models.registry import (
-    PLACEHOLDER_MODEL,
+    META_API_BASE,
     Capability,
     ModelSpec,
     Tier,
@@ -8,7 +8,8 @@ from founder.models.registry import (
 )
 
 __all__ = [
-    "PLACEHOLDER_MODEL",
+    "MAX_COMPLETION_TOKENS",
+    "META_API_BASE",
     "Capability",
     "ModelClient",
     "ModelError",

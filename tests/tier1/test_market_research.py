@@ -75,6 +75,68 @@ def an_agent(search: FakeSearch, model: FakeModel, store: InMemoryStore | None =
     return MarketResearch(search=search, model=model, store=store or InMemoryStore())
 
 
+def test_a_draft_market_size_without_an_uncertainty_statement_is_rejected():
+    # Enforcing this with a validator alone failed against a real model: the
+    # JSON schema sent to the provider showed uncertainty as optional, so the
+    # provider had no reason to fill it and the run died on the retry. Making
+    # the field required puts the rule where the model can actually see it.
+    from pydantic import ValidationError
+
+    with pytest.raises(ValidationError):
+        DraftMarketSize(low=1e8, high=4e8)
+
+
+def test_the_schema_sent_to_the_model_marks_uncertainty_as_required():
+    schema = DraftDossier.model_json_schema()["$defs"]["DraftMarketSize"]
+
+    assert "uncertainty" in schema["required"]
+
+
+def test_the_schema_tells_the_model_that_money_is_absolute_not_abbreviated():
+    # A real run returned low=1.82 meaning "1.82 billion", which rendered as
+    # $1.8K — a TAM wrong by a factor of a billion, which is precisely the
+    # failure this agent exists to prevent. Sources quote figures as "1.82B",
+    # so the schema has to say which form it wants.
+    schema = DraftDossier.model_json_schema()["$defs"]["DraftMarketSize"]
+
+    for field in ("low", "high"):
+        assert "absolute" in schema["properties"][field]["description"].lower()
+
+
+def test_derivation_inputs_are_told_the_same_thing():
+    schema = DraftDossier.model_json_schema()["$defs"]["DraftDerivationInput"]
+
+    assert "absolute" in schema["properties"]["value"]["description"].lower()
+
+
+def test_a_derivations_residual_uncertainty_reaches_the_dossier():
+    # A sourced calculation still rests on assumptions. Carrying the caveat
+    # through means the founder sees it next to the number.
+    store = InMemoryStore()
+    founder = store.ensure_founder("f")
+    search = FakeSearch(a_result())
+    draft = a_draft(
+        market_size=DraftMarketSize(
+            uncertainty="assumes every clinic buys software",
+            derivation=DraftDerivation(
+                inputs=[
+                    DraftDerivationInput(
+                        name="annual spend",
+                        value=1_200.0,
+                        citation=DraftCitation(source=1, quote="spend roughly $1,200 per year"),
+                    )
+                ],
+                formula="annual_spend",
+                result=1_200.0,
+            ),
+        )
+    )
+
+    result = an_agent(search, FakeModel(draft), store).research(topic="t", founder_id=founder)
+
+    assert result.dossier.market_size.uncertainty == "assumes every clinic buys software"
+
+
 def test_the_topic_is_searched_for():
     search = FakeSearch(a_result())
 
@@ -197,6 +259,7 @@ def test_a_derivation_input_citation_is_resolved_and_checked_too():
     search = FakeSearch(a_result(), a_result(url="https://example.com/b", body=COUNT_BODY))
     draft = a_draft(
         market_size=DraftMarketSize(
+            uncertainty="assumes every clinic buys software",
             derivation=DraftDerivation(
                 inputs=[
                     DraftDerivationInput(
@@ -229,6 +292,7 @@ def test_a_derivation_resting_on_an_unsupported_input_is_rejected():
     search = FakeSearch(a_result())
     draft = a_draft(
         market_size=DraftMarketSize(
+            uncertainty="assumes every clinic buys software",
             derivation=DraftDerivation(
                 inputs=[
                     DraftDerivationInput(
@@ -255,6 +319,7 @@ def test_the_arithmetic_is_recomputed_rather_than_trusted():
     search = FakeSearch(a_result(), a_result(url="https://example.com/b", body=COUNT_BODY))
     draft = a_draft(
         market_size=DraftMarketSize(
+            uncertainty="assumes every clinic buys software",
             derivation=DraftDerivation(
                 inputs=[
                     DraftDerivationInput(
@@ -281,6 +346,7 @@ def test_the_arithmetic_is_recomputed_rather_than_trusted():
 
 def derivation_with_formula(formula: str) -> DraftMarketSize:
     return DraftMarketSize(
+        uncertainty="assumes every clinic buys software",
         derivation=DraftDerivation(
             inputs=[
                 DraftDerivationInput(
@@ -320,6 +386,7 @@ def test_input_names_with_spaces_are_usable_in_the_formula():
     search = FakeSearch(a_result())
     draft = a_draft(
         market_size=DraftMarketSize(
+            uncertainty="assumes every clinic buys software",
             derivation=DraftDerivation(
                 inputs=[
                     DraftDerivationInput(

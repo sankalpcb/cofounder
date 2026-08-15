@@ -19,7 +19,7 @@ class Settings:
     #: logs, and a key that rides along there has effectively been published.
     tavily_api_key: str = field(repr=False)
     database_url: str
-    llama_api_key: str | None = field(default=None, repr=False)
+    meta_api_key: str | None = field(default=None, repr=False)
 
 
 #: Required for any run. The model provider key is deliberately absent: tiers
@@ -43,5 +43,5 @@ def load_settings(env: Mapping[str, str]) -> Settings:
     return Settings(
         tavily_api_key=present["TAVILY_API_KEY"],
         database_url=present["DATABASE_URL"],
-        llama_api_key=present.get("LLAMA_API_KEY"),
+        meta_api_key=present.get("META_API_KEY"),
     )

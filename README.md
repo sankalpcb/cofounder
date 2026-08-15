@@ -19,9 +19,12 @@ Market Research is the one specialist built end to end. Complete: package
 skeleton, model adapter, config, CLI, Postgres schema for all seven stores, and
 eval tiers 1–3 in CI.
 
-Not yet done: the tier placeholder model (`muse-spark-contributor`) resolves to
-no real provider, so the live model call is untested. Everything either side of
-it is verified.
+Verified live end to end: `founder research "<topic>"` returns a cited dossier
+built from real search results, with unsupported claims discarded.
+
+The three tiers resolve to `muse-spark-1.2-contributor`, `muse-spark-1.2` and
+`muse-spark-1.1` on Meta's Model API. Next up is M1 — the remaining six memory
+stores, slice assembly, and the founder onboarding interview.
 
 ## Quickstart
 

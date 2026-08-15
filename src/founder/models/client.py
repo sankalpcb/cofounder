@@ -15,9 +15,15 @@ from typing import Any, TypeVar
 
 from pydantic import BaseModel, ValidationError
 
-from founder.models.registry import Capability, Tier, resolve
+from founder.models.registry import Capability, ModelSpec, Tier, resolve
 
 T = TypeVar("T", bound=BaseModel)
+
+
+#: Generous by necessity: these models spend most of a reply on reasoning
+#: tokens before emitting any content, so a budget sized for the answer alone
+#: returns finish_reason "length" and a null message.
+MAX_COMPLETION_TOKENS = 32000
 
 
 class ModelError(Exception):
@@ -63,7 +69,7 @@ class ModelClient:
         ]
 
         try:
-            return self._attempt(spec.model_id, schema, messages)
+            return self._attempt(spec, schema, messages)
         except ValidationError as first_failure:
             messages = messages + [
                 {
@@ -77,18 +83,20 @@ class ModelClient:
             ]
 
         try:
-            return self._attempt(spec.model_id, schema, messages)
+            return self._attempt(spec, schema, messages)
         except ValidationError as second_failure:
             raise ModelError(
                 f"{spec.model_id} did not satisfy the schema after a retry: {second_failure}"
             ) from second_failure
 
-    def _attempt(self, model_id: str, schema: type[T], messages: list[dict]) -> T:
+    def _attempt(self, spec: ModelSpec, schema: type[T], messages: list[dict]) -> T:
         try:
             response = self._completion(
-                model=model_id,
+                model=spec.model_id,
                 messages=messages,
                 api_key=self._api_key,
+                api_base=spec.api_base,
+                max_completion_tokens=MAX_COMPLETION_TOKENS,
                 response_format={
                     "type": "json_schema",
                     "json_schema": {"name": schema.__name__, "schema": schema.model_json_schema()},
@@ -99,10 +107,22 @@ class ModelClient:
             # all, so it is where a provider outage or auth failure gets named
             # instead of surfacing as a provider SDK traceback. Not retried:
             # a second attempt at a 401 just doubles the wait.
-            raise ModelError(f"calling {model_id} failed: {exc}") from exc
-        content = response.choices[0].message.content or ""
+            raise ModelError(f"calling {spec.model_id} failed: {exc}") from exc
+
+        content = response.choices[0].message.content
+        if not content:
+            # An exhausted budget returns a null message, because reasoning
+            # tokens are spent before any content. Reporting that as "not
+            # valid JSON" would send the reader hunting for a prompt problem.
+            raise ModelError(
+                f"{spec.model_id} returned no content — the reply was most likely "
+                f"truncated before it finished reasoning"
+            )
+
         try:
             payload = json.loads(content)
         except json.JSONDecodeError as exc:
-            raise ModelError(f"{model_id} returned content that is not valid JSON: {content!r}") from exc
+            raise ModelError(
+                f"{spec.model_id} returned content that is not valid JSON: {content!r}"
+            ) from exc
         return schema.model_validate(payload)

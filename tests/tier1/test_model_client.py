@@ -55,7 +55,7 @@ def test_the_call_uses_the_model_the_tier_resolves_to():
 
     client(completion).structured(tier=Tier.STRONG, schema=Answer, system="s", user="u")
 
-    assert completion.calls[0]["model"] == "meta_llama/muse-spark-contributor"
+    assert completion.calls[0]["model"] == "openai/muse-spark-1.2-contributor"
 
 
 def test_the_system_and_user_messages_are_sent_in_order():
@@ -117,6 +117,35 @@ def test_json_that_violates_the_schema_is_retried_once_with_the_error():
     assert "verdict" in completion.calls[1]["messages"][-1]["content"]
 
 
+def test_the_call_targets_the_base_url_the_tier_declares():
+    completion = FakeCompletion(valid_json())
+
+    client(completion).structured(tier=Tier.STRONG, schema=Answer, system="s", user="u")
+
+    assert completion.calls[0]["api_base"] == "https://api.meta.ai/v1"
+
+
+def test_a_token_budget_is_set_that_leaves_room_after_reasoning():
+    # These models spend most of a response on reasoning tokens before any
+    # content is emitted. Too small a budget returns finish_reason "length"
+    # with a null message, which looks like a broken model rather than a
+    # truncated one.
+    completion = FakeCompletion(valid_json())
+
+    client(completion).structured(tier=Tier.STRONG, schema=Answer, system="s", user="u")
+
+    assert completion.calls[0]["max_completion_tokens"] >= 4000
+
+
+def test_a_reply_with_no_content_names_truncation_as_the_likely_cause():
+    # The provider returns content=None when the budget ran out mid-reasoning.
+    # "not valid JSON: None" would send the reader looking in the wrong place.
+    completion = FakeCompletion(None)
+
+    with pytest.raises(ModelError, match="no content"):
+        client(completion).structured(tier=Tier.STRONG, schema=Answer, system="s", user="u")
+
+
 def test_a_second_invalid_reply_raises_rather_than_retrying_forever():
     invalid = json.dumps({"verdict": "", "score": 0.7})
     completion = FakeCompletion(invalid, invalid)
@@ -142,7 +171,7 @@ def test_a_provider_failure_is_wrapped_rather_than_escaping_raw():
     def explode(**kwargs):
         raise RuntimeError("Missing credentials")
 
-    with pytest.raises(ModelError, match="muse-spark-contributor"):
+    with pytest.raises(ModelError, match="muse-spark-1.2-contributor"):
         ModelClient(completion=explode, api_key=None).structured(
             tier=Tier.STRONG, schema=Answer, system="s", user="u"
         )

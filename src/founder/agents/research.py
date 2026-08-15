@@ -64,9 +64,18 @@ class DraftFinding(BaseModel):
     citations: list[DraftCitation] = Field(min_length=1)
 
 
+#: Sources quote money as "1.82B" or "$4.5 million". A model copying that
+#: shorthand into a float silently changes the figure by orders of magnitude,
+#: so every numeric field says which form it wants.
+_ABSOLUTE_UNITS = (
+    "absolute units, never abbreviated: write 1820000000 for 1.82 billion, "
+    "not 1.82"
+)
+
+
 class DraftDerivationInput(BaseModel):
     name: str = Field(min_length=1)
-    value: float
+    value: float = Field(description=f"the input's value in {_ABSOLUTE_UNITS}")
     citation: DraftCitation
 
 
@@ -77,7 +86,31 @@ class DraftDerivation(BaseModel):
 
 
 class DraftMarketSize(MarketSizeShape):
-    derivation: DraftDerivation | None = None
+    """Market size as the model is asked to express it.
+
+    ``uncertainty`` is required here even though the final contract demands it
+    only for a range. Leaving it optional was tried against a real model and
+    failed: the JSON schema sent to the provider showed the field as optional,
+    so the provider had no reason to fill it and the run died on the schema
+    retry. A rule the model cannot see is a rule it will not follow, so the
+    requirement moved into the schema where structured output enforces it. For
+    a derivation the field still earns its place, recording what the
+    calculation assumes.
+    """
+
+    derivation: DraftDerivation | None = Field(
+        default=None, description="preferred: a calculation whose every input is sourced"
+    )
+    low: float | None = Field(
+        default=None, description=f"lower bound when no derivation is possible, in {_ABSOLUTE_UNITS}"
+    )
+    high: float | None = Field(
+        default=None, description=f"upper bound when no derivation is possible, in {_ABSOLUTE_UNITS}"
+    )
+    uncertainty: str = Field(
+        min_length=1,
+        description="what makes this figure uncertain, or what a derivation assumes",
+    )
 
 
 class DraftDossier(BaseModel):
@@ -227,11 +260,14 @@ def _market_size(
         inputs.append(DerivationInput(name=draft_input.name, value=draft_input.value, citation=citation))
 
     return MarketSize(
+        # A sourced calculation still rests on assumptions, so the caveat
+        # travels with the number rather than being dropped as redundant.
+        uncertainty=draft.uncertainty,
         derivation=Derivation(
             inputs=inputs,
             formula=draft.derivation.formula,
             result=evaluate(draft.derivation.formula, {i.name: i.value for i in inputs}),
-        )
+        ),
     )
 
 

@@ -58,7 +58,7 @@ def wire(monkeypatch):
         def load(env):
             if settings_error:
                 raise settings_error
-            return Settings(tavily_api_key="k", database_url="postgresql:///x", llama_api_key="m")
+            return Settings(tavily_api_key="k", database_url="postgresql:///x", meta_api_key="m")
 
         monkeypatch.setattr(cli, "build", build)
         monkeypatch.setattr(cli, "load_settings", load)
@@ -133,7 +133,7 @@ def test_a_command_that_calls_a_model_refuses_without_the_provider_key(monkeypat
     result = runner.invoke(cli.app, ["research", "x"])
 
     assert result.exit_code == 1
-    assert "LLAMA_API_KEY" in result.stdout
+    assert "META_API_KEY" in result.stdout
     assert agent.calls == []
 
 

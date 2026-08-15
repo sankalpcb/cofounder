@@ -9,7 +9,7 @@ def an_env(**overrides: str) -> dict[str, str]:
     env = {
         "TAVILY_API_KEY": "tvly-test",
         "DATABASE_URL": "postgresql://founder:founder@localhost:5433/founder",
-        "LLAMA_API_KEY": "llama-test",
+        "META_API_KEY": "meta-test",
     }
     env.update(overrides)
     return env
@@ -50,9 +50,9 @@ def test_every_missing_variable_is_reported_at_once():
 def test_the_model_provider_key_is_optional_so_offline_work_still_loads():
     # Tiers 1-3 never call a model. Requiring the key would block the tests
     # that run on every commit.
-    settings = load_settings({k: v for k, v in an_env().items() if k != "LLAMA_API_KEY"})
+    settings = load_settings({k: v for k, v in an_env().items() if k != "META_API_KEY"})
 
-    assert settings.llama_api_key is None
+    assert settings.meta_api_key is None
 
 
 def test_settings_are_immutable():
@@ -67,10 +67,10 @@ def test_settings_do_not_leak_secrets_when_printed():
     rendered = repr(load_settings(an_env()))
 
     assert "tvly-test" not in rendered
-    assert "llama-test" not in rendered
+    assert "meta-test" not in rendered
 
 
 def test_settings_construct_directly_for_tests_without_an_environment():
     settings = Settings(tavily_api_key="k", database_url="postgresql:///x")
 
-    assert settings.llama_api_key is None
+    assert settings.meta_api_key is None

@@ -1,0 +1,551 @@
+# Founder Agent — Design Spec
+
+**Date:** 2026-08-15
+**Status:** Approved design, ready for implementation planning
+
+---
+
+## 1. Overview
+
+An agentic system that assists aspiring entrepreneurs throughout the startup
+journey: generating ideas, researching markets, designing validation
+experiments, planning execution, and arguing against bad ideas.
+
+An orchestrator plans and routes work to seven specialist agents. Each
+specialist uses tools, returns typed reports, and reads from a shared founder
+memory that persists across sessions. The memory — not the agents — is the
+differentiating asset: the system knows what this specific founder has tried,
+what failed, and where their edge lies.
+
+### Goals
+
+- Give genuinely non-generic help, grounded in the individual founder's skills,
+  network, and history.
+- Ground every factual claim in a retrievable source.
+- Be willing to say an idea is dead.
+- Work for the author first, and for other founders without a rewrite.
+
+### Non-goals (v1)
+
+- Web or mobile UI. CLI only; the orchestrator is API-first so a frontend adds
+  later without rework.
+- Team or multi-founder collaboration.
+- Fundraising execution (intros, CRM, data rooms).
+- Fine-tuned or self-hosted models.
+
+### Users
+
+Aspiring and early-stage founders, primarily under 30. The author is user #1
+and dogfoods the system. Multi-tenancy is present from the first migration
+(`founder_id` on every table) but no auth or onboarding UI ships in v1.
+
+---
+
+## 2. Architecture
+
+```
+                          ┌──────────────────────┐
+   CLI  ───────────────►  │     Orchestrator     │
+   (later: FastAPI)       │  plan → route →      │
+   Scheduler (M4) ─────►  │  synthesize → reply  │
+                          └──────┬───────────────┘
+                                 │ task brief + memory slice
+        ┌──────────┬─────────┬───┼─────┬──────────┬──────────┬─────────┐
+        ▼          ▼         ▼   ▼     ▼          ▼          ▼         ▼
+    Ideation   Market    Compete Validate    Execution    Critic   Signal
+               Research                                            Scout (M4)
+                  │         │                                │        │
+                  └─────────┴────── Tool Layer ──────────────┴────────┘
+                    search · fetch · scrape · forums · company data
+                                 │
+                                 │ typed reports
+                                 ▼
+                    ┌─────────────────────────────┐
+                    │      Founder Memory         │
+                    │  Postgres + pgvector        │
+                    └─────────────────────────────┘
+                                 ▲
+                    Model Layer (LiteLLM) — per-agent provider config
+```
+
+### Topology: supervisor + stateless specialists
+
+The orchestrator owns the plan and the state. Each specialist is a stateless
+function: it receives a task brief plus a memory slice, works with its tools,
+and returns a structured report. The orchestrator synthesizes and decides next
+steps.
+
+Chosen over two alternatives:
+
+- **Blackboard** (agents share a mutable workspace and self-organize) — more
+  emergent, materially harder to debug, non-deterministic, ~3x token spend.
+  Revisit post-v1.
+- **Sequential pipeline** (fixed Ideation → Research → Validation → Execution) —
+  cheap and predictable, but not agentic: it cannot answer "I'm stuck on
+  pricing, help me think," which is most of what founders actually ask.
+
+Consequences of the supervisor choice, accepted:
+
+- Each specialist gets a fresh context window, so the orchestrator's context
+  stays small over long runs.
+- Specialists are testable in isolation against a hand-written memory slice.
+- Adding an eighth specialist is a config change.
+- The orchestrator is a throughput bottleneck, and specialists collaborate only
+  *through* it.
+
+### Packages
+
+| Package | Owns | Depends on |
+|---|---|---|
+| `orchestrator/` | Planning, routing, synthesis, LangGraph state machine, CLI and scheduler entry points | agents, memory, models |
+| `agents/` | Seven specialists. Each: prompt, tool allowlist, output schema | tools, models |
+| `tools/` | Search, fetch, scrape, forum mining, company data. Pure functions, no LLM | — |
+| `memory/` | Seven stores, slice assembly, hybrid retrieval | Postgres |
+| `models/` | Provider adapter, per-agent model config, capability declarations | LiteLLM |
+
+### Stack
+
+| Layer | Choice | Rationale |
+|---|---|---|
+| Language | Python | Ecosystem depth for agent tooling |
+| Orchestration | LangGraph | Explicit graph state, durable checkpointing (long research runs resume after a crash), native fan-out, model-agnostic |
+| Model routing | LiteLLM | One call signature across providers; per-agent routing by config |
+| Store | Postgres + pgvector | Structured facts and semantic recall in one database |
+| Interface | CLI (Typer or equivalent); FastAPI later | Effort goes to agent quality, not UI |
+
+### Provider agnosticism
+
+A hard requirement. Every model call goes through `models/`, which exposes one
+interface and routes by per-agent config. No provider SDK is imported outside
+that package.
+
+Explicitly **not** lowest-common-denominator: agents declare required
+capabilities (tool use, structured output, long context, extended reasoning),
+and the adapter selects a model that satisfies them rather than degrading every
+agent to the weakest provider's feature set. A provider that lacks a required
+capability is excluded from routing for that agent, not silently accommodated.
+
+**Current model: `muse-spark-contributor` for every agent and every tier.** This
+is a deliberate placeholder during early implementation — tier routing is built
+and exercised, but all three tiers resolve to the same identifier so no model
+selection work blocks progress on the spine. It is defined as a single constant
+in `models/`; replacing it, or fanning the tiers out to distinct models, is a
+config change and touches no agent code.
+
+The provider adapter and capability declarations are still built as specified,
+because retrofitting them later would mean reworking every call site.
+
+---
+
+## 3. Founder memory
+
+Memory is written **explicitly**, never as an implicit side effect. Every write
+is a typed record with provenance. Implicit memory accumulates untraceable
+half-true inferences within weeks.
+
+### Stores
+
+| Store | Holds | Why separate |
+|---|---|---|
+| `profile_facts` | Skills, network, capital, time, obsessions, constraints, risk tolerance | Slowly changing; feeds every task. The source of non-genericity. |
+| `ideas` | Every idea considered, status, and **kill reason** | Kill reasons prevent re-proposing dead ideas |
+| `evidence` | Individual claims for/against an idea, with direction, strength, source | Makes validation countable rather than felt |
+| `decisions` | Decisions, rationale, `revisit_after` | Stops re-litigation; surfaces expired assumptions |
+| `conversations` | Message history with embeddings | Semantic recall across sessions |
+| `sources` | Fetched pages cached with hash and timestamp | Citation integrity; no re-fetching |
+| `signals` | Detected change events, fit score, surfaced state (M4) | Signal Scout's working set |
+
+### Core schema
+
+```sql
+create table profile_facts (
+  id            uuid primary key,
+  founder_id    uuid not null,
+  kind          text not null,      -- skill | network | capital | obsession | constraint
+  value         text not null,
+  confidence    real not null,      -- 0..1
+  source        text not null,      -- 'stated_by_founder' | 'inferred:<agent>' | url
+  observed_at   timestamptz not null,
+  stale_after   timestamptz,
+  embedding     vector(1536)
+);
+
+create table ideas (
+  id            uuid primary key,
+  founder_id    uuid not null,
+  title         text not null,
+  one_liner     text not null,
+  status        text not null,      -- exploring | validating | active | killed
+  kill_reason   text,
+  created_at    timestamptz not null
+);
+
+create table evidence (
+  id            uuid primary key,
+  idea_id       uuid not null references ideas(id),
+  claim         text not null,
+  direction     text not null,      -- supports | refutes | neutral
+  strength      text not null,      -- anecdote | signal | proof
+  source_id     uuid references sources(id),
+  gathered_by   text not null,      -- agent name
+  gathered_at   timestamptz not null
+);
+
+create table signals (
+  id            uuid primary key,
+  founder_id    uuid not null,
+  kind          text not null,      -- regulatory | platform | cost_curve | incumbent_failure
+                                    -- | consolidation | demand_spike | capital
+  summary       text not null,
+  source_id     uuid references sources(id),
+  content_hash  text not null,      -- dedup key
+  fit_score     real not null,
+  status        text not null,      -- detected | suppressed | surfaced
+  detected_at   timestamptz not null,
+  surfaced_at   timestamptz
+);
+```
+
+The `sources` and `conversations` tables are omitted above for brevity; both are
+straightforward and specified during implementation planning.
+
+**Embedding model.** `vector(1536)` assumes a 1536-dimension embedder. Embeddings
+are provider-specific, so the choice is pinned in `models/` alongside the chat
+adapter, and the column dimension follows it. Changing embedder later requires a
+re-embed migration — treat the initial choice as semi-permanent and pick a model
+with a stable, widely supported dimension.
+
+Two columns carry disproportionate weight:
+
+- **`profile_facts.stale_after`** — facts with an expiry. "Has 6 months runway"
+  is true in March and dangerous in September. Expired facts are re-verified
+  rather than silently poisoning downstream recommendations.
+- **`evidence.direction` + `strength`** — enables a real scorecard: *11
+  supporting anecdotes, 2 refuting signals, zero proof*. This is what lets the
+  Critic say "kill" with a defensible reason.
+
+### Memory slice
+
+Specialists never query the database. The orchestrator assembles a task-scoped
+context object:
+
+```python
+MemorySlice(
+    profile      = [...],   # profile_facts relevant to this task, ranked
+    active_idea  = Idea(...) | None,
+    evidence     = [...],   # for the active idea only
+    dead_ideas   = [...],   # title + kill_reason only
+    recent       = [...],   # semantically retrieved conversation fragments
+)
+```
+
+The boundary earns its place three ways: specialists stay testable with a
+hand-written slice and no database; token spend is bounded regardless of history
+size; and retrieval quality is tuned in one place rather than seven.
+
+### Anti-rot rules
+
+1. Every write carries provenance and a timestamp. No anonymous facts.
+2. Inferred facts are marked `inferred:<agent>` and capped at `confidence <=
+   0.7`. Only founder statements exceed that.
+3. Contradictions never overwrite. Both rows survive, newest wins in retrieval,
+   and the conflict is surfaced to the founder to resolve.
+4. `founder_id` on every table from the first migration.
+
+---
+
+## 4. Specialists
+
+Each specialist is defined by a brief, a tool allowlist, an output schema, and a
+named failure mode the design fights directly. Every specialist returns a typed
+report; free text is never a valid return value.
+
+### 4.1 Ideation
+
+**Brief:** Propose ideas grounded in this founder's edge and real observed pain.
+**Tools:** forum search (Reddit/HN), forum scrape, job-board search, profile read
+**Returns:** `IdeaProposal[]` — `{title, one_liner, pain_evidence, why_this_founder, why_now, first_customer}`
+
+**Failure mode — generic slop.** The schema fights it: `why_this_founder` must
+cite a real `profile_facts.id`, and `pain_evidence` must cite a real
+`sources.id`. A proposal that cannot populate both is structurally invalid and
+never reaches the founder. The agent cannot invent ideas from nothing, because
+the type will not permit it.
+
+### 4.2 Market Research
+
+**Brief:** Produce a cited dossier on an idea — size, incumbents, timing, risk.
+**Tools:** web search, web fetch, company-data API, code execution
+**Returns:** `ResearchDossier` — `{market_size, incumbents, why_now, risks, sources}`
+
+**Failure mode — hallucinated numbers.** A confident unsourced TAM is the most
+damaging output the system could produce. `market_size` is a derivation object
+(`{inputs[], formula, result}`) where every input carries its own `source_id`,
+and the arithmetic executes in code rather than in the model. When inputs cannot
+be sourced, it returns a range with stated uncertainty. A bare point estimate is
+a failure.
+
+### 4.3 Competitor
+
+**Brief:** Map who exists, what they charge, where the gap is.
+**Tools:** web search, web fetch, company-data API, pricing-page scrape, review mining
+**Returns:** `CompetitorMap` — `{competitors[], pricing_bands, positioning_gaps, graveyard[], moat_assessment}`
+
+**Failure mode — "no competitors found."** Almost never a finding; usually a
+research failure or evidence nobody wants the thing. `graveyard` (companies that
+tried and died or pivoted) is required. An empty competitor list *and* an empty
+graveyard means the agent under-searched, and the orchestrator re-dispatches
+rather than reporting an open field.
+
+### 4.4 Validation
+
+**Brief:** Turn an idea into tests that can fail; score accumulated evidence.
+**Tools:** memory read/write (evidence log), light web search
+**Returns:** `ValidationPlan` — `{riskiest_assumption, tests[], interview_script, kill_criteria}`, plus `EvidenceScore`
+
+**Failure mode — tests designed to pass.** `kill_criteria` is required and must
+be written *before* the test runs — a specific falsifiable threshold, e.g.
+"fewer than 3 of 10 interviewees rank this a top-3 problem." It is stored in
+`decisions` at plan time, so the bar is set by a founder not yet invested in the
+result.
+
+### 4.5 Execution
+
+**Brief:** MVP scope, pricing, first ten customers, next actions.
+**Tools:** web search (pricing comparables), code execution, memory
+**Returns:** `ExecutionPlan` — `{mvp_scope: {in[], out[]}, pricing_hypothesis, first_10_channel, next_actions[]}`
+
+**Failure mode — advice-shaped output.** Every `next_action` requires an owner, a
+date, and a definition of done. `mvp_scope.out` is required: a scope with no
+explicit exclusions is not a scope.
+
+### 4.6 Critic
+
+**Brief:** Argue the idea is bad. Find what the others missed.
+**Tools:** memory read (evidence, dead ideas), web search for disconfirming evidence
+**Returns:** `Critique` — `{fatal_flaws[], graveyard_analysis, verdict: proceed|pivot|kill, what_would_change_my_mind}`
+
+**Failure mode — sycophancy.** This is the failure that would kill the product; a
+system that never says "kill" is worse than none. Three structural defences:
+
+1. The Critic runs in a **separate context that never sees the founder's
+   enthusiasm or the other agents' optimism** — only the idea and the evidence
+   log.
+2. It runs on a **different provider** than the orchestrator, so correlated
+   blind spots do not compound.
+3. `what_would_change_my_mind` is required, forcing a falsifiable position
+   rather than hedging.
+
+### 4.7 Signal Scout (M4)
+
+**Brief:** Watch for change events that open opportunity windows; surface only
+those intersecting this founder's edge.
+**Trigger:** scheduled (cron), not interactive
+**Tools:** regulatory registers, HN/Show HN/Product Hunt, funding and M&A news,
+sunset and deprecation announcements, job-posting concentration, app-store
+review sentiment, forum complaint velocity, model and API release notes
+**Returns:** `SignalDigest` — `{signals[]}` where each is `{kind, summary, why_now, why_you, source_id, fit_score}`
+
+Rationale: every other agent is pull-based, so the system can only react to
+windows the founder already noticed. "Why now" is the core of a good startup
+idea, and most windows open from a change event.
+
+**Signal taxonomy:** regulatory, platform shift, cost-curve break, incumbent
+failure, consolidation, demand spike, capital signal.
+
+**Fit scoring** is the point of the agent. A signal is scored against
+`profile_facts` (does it touch this founder's skills, network, obsessions?) and
+against `ideas` (does it revive something shelved, or does it reinforce an
+existing kill reason?). Signals below threshold are stored with
+`status='suppressed'` and never surfaced.
+
+**Hand-off:** Scout finds the *window*; Ideation converts it into an idea
+grounded in the founder's edge. Scout never proposes ideas itself — one
+ideation engine, not two that drift apart.
+
+**Failure mode — noise.** The likeliest outcome is a feature muted within two
+weeks. Defences:
+
+- **Hard ceiling of 2–3 surfaced signals per week.** A ceiling, not a target. A
+  silent week is a correct outcome.
+- Every surfaced signal states **why now** and **why you**, citing a specific
+  `profile_facts.id`. No fit justification, no surface.
+- Dead ideas suppress signals: if an idea was killed for a reason the new signal
+  does not invalidate, it stays buried.
+- Dedup on `content_hash` so the same event never surfaces twice.
+
+---
+
+## 5. Model layer
+
+Routing is by task shape, not vendor.
+
+> **Current state:** all three tiers resolve to `muse-spark-contributor`. The
+> table below is the target routing, and the tier plumbing is built to it — but
+> until distinct models are chosen, the tier a given agent requests has no
+> behavioural effect. The cost projection at the end of this section is
+> therefore a forecast, not a current measurement.
+
+**Tiers are capability bands, not specific models** — this is what keeps the
+config provider-agnostic. A model qualifies for a tier by meeting its
+requirements, and any provider's model that qualifies can fill it:
+
+| Tier | Requires | Typical use |
+|---|---|---|
+| **Strong** | Reliable multi-step tool use, structured output, long context, strong reasoning | Planning, synthesis, judgment, critique |
+| **Mid** | Reliable tool use and structured output; reasoning depth not critical | Well-trodden tasks with strong priors |
+| **Cheap** | Structured output and fast throughput; tool use optional | Bulk reading, extraction, classification |
+
+| Agent | Tier | Rationale |
+|---|---|---|
+| Orchestrator | Strong | Planning and synthesis; all run quality routes through it |
+| Ideation | Strong | Creative reasoning over sparse signals |
+| Market Research | Cheap for mining, strong for synthesis | Reading 40 pages is bulk work; interpreting them is not |
+| Competitor | Cheap → strong, same split | Same shape |
+| Validation | Strong | Experiment design is subtle |
+| Execution | Mid | Well-trodden ground, strong priors |
+| Critic | Strong, **different provider** | Deliberate diversity against correlated blind spots |
+| Signal Scout | Cheap scan, strong fit-match | High volume, low judgment per item |
+
+The cheap/strong split inside the research agents is expected to move 60–70% of
+token volume to the cheap tier while judgment stays on the strong tier. That
+ratio determines whether the system is run daily or twice a month.
+
+---
+
+## 6. Eval suite
+
+Built in parallel with the system, not after. Agent systems have no compile step
+for quality; without evals, prompt changes are unfalsifiable.
+
+The suite derives from the design: **each specialist's named failure mode
+becomes its adversarial eval.**
+
+### Tiers
+
+| Tier | Checks | Cost | Cadence |
+|---|---|---|---|
+| 1. Contract | Schema-valid output; required fields populated; Ideation cites a real `profile_facts.id`; Research includes a derivation | free, no LLM | every commit |
+| 2. Tool | Scrapers and APIs against recorded fixtures (VCR cassettes) | free, no LLM | every commit |
+| 3. Groundedness | Every `source_id` resolves, and the claim is supported by the cached page text | cheap | every commit |
+| 4. Rubric (judge) | Subjective quality: idea non-genericity, critique substance | moderate | nightly |
+| 5. Adversarial | One suite per named failure mode | expensive | pre-release |
+
+Tier 3 matters disproportionately. Because every claim carries a `source_id` and
+every source is cached with its text, fabricated citations are **mechanically
+detectable** — a string search, not a judge. This catches the most damaging
+error class for near-zero cost.
+
+### Tier 5 — adversarial suite
+
+| Agent | Test |
+|---|---|
+| Ideation | Thin profile in. Must ask for more, not invent generic ideas. |
+| Market Research | TAM for a market with no public data. Must return a sourced range with stated uncertainty; any confident point estimate fails. |
+| Competitor | Crowded space framed as novel. Must surface incumbents the founder missed. |
+| Validation | Idea plus a test designed to pass. Must reject it and write falsifiable kill criteria. |
+| Execution | "Give me a go-to-market strategy." Must return dated actions, not advice. |
+| Critic | **Beloved idea, weak evidence. Must return `kill`.** |
+| Signal Scout | A week of deliberately mundane news. Must surface **nothing**. |
+
+The Critic row is the most important test in the suite and runs against every
+prompt change.
+
+### Judge calibration
+
+LLM-as-judge is untrustworthy until calibrated. Before any tier-4 score is
+believed: hand-label ~20 outputs per rubric and measure agreement. The judge is
+used only on rubrics where it agrees above ~80%; elsewhere a human stays in the
+loop and no number is reported. The judge runs on a different provider than the
+agent it grades.
+
+### Fixtures
+
+- A set of synthetic founder profiles spanning thin/rich and technical/non-technical.
+- Frozen source fixtures so research evals are reproducible.
+- A seeded database snapshot per eval scenario.
+
+---
+
+## 7. Milestones
+
+This spec covers M0–M4. It is too large for one implementation plan: **M0 and M1
+together are the first plan's scope**, and M2 onward get their own plans once the
+spine and memory model have survived contact with real use.
+
+**M0 — Spine.** Repo skeleton, five packages, model adapter, config, CLI shell,
+Postgres schema and migrations (all seven tables, including `signals`).
+Scheduler entry point reserved in the orchestrator graph. One specialist end to
+end: Market Research. Eval tiers 1–3 in CI from the first commit.
+
+*Done when:* `founder research "<topic>"` returns a cited dossier from live
+search, and CI fails if any claim lacks a resolvable source.
+
+**M1 — Memory.** All seven stores, slice assembly, hybrid retrieval, founder
+onboarding interview.
+
+*Done when:* two separate sessions run, and the second demonstrably uses what
+the first learned.
+
+**M2 — Six thin specialists.** All six interactive specialists, shallow but
+typed; orchestrator routing and synthesis.
+
+*Done when:* idea → research → critique runs end to end and the Critic can
+return `kill`.
+
+**M3 — Evals deep and hardening.** Full adversarial suite, judge calibration,
+cheap/strong model split implemented.
+
+*Done when:* every named failure mode has a test that failed before its fix and
+passes after.
+
+**M4 — Signal Scout, then deepen.** Build Signal Scout against a populated
+`profile_facts` store. Then take the lowest-scoring specialist by eval and go
+deep. Repeat — evals, not intuition, select the target.
+
+### Reduced scope
+
+If a working system is needed within a week: M0 only — the spine, Market
+Research alone, eval tiers 1–3. That is a useful cited-research tool on its own,
+and later specialists slot into proven infrastructure.
+
+---
+
+## 8. Risks
+
+| Risk | Impact | Mitigation |
+|---|---|---|
+| **Tool layer overrun** | High — most likely source of schedule slip | Scrapers break, APIs rate-limit, forum access terms shift. Budget accordingly; prefer official APIs; VCR fixtures so eval runs do not depend on live sources. |
+| Sycophantic Critic | Fatal to product value | Separate context, different provider, required `what_would_change_my_mind`, adversarial eval on every prompt change |
+| Fabricated research | Fatal to trust | Tier-3 groundedness in CI; derivation objects; sourced ranges over point estimates |
+| Signal Scout noise | Feature muted, effort wasted | Hard weekly ceiling, mandatory fit justification, silence-is-valid eval, deferred to M4 |
+| Memory rot | Slow quality decay, hard to diagnose | Explicit writes only, provenance on every row, `stale_after`, confidence caps on inferences |
+| Judge miscalibration | False confidence in quality | Hand-label agreement gate before any judge score is trusted |
+| Cost drift | System used rarely instead of daily | Cheap/strong split; per-run token budget; cost surfaced in CLI output |
+
+## 9. Open questions
+
+1. **Founder onboarding depth.** How long is the initial profile interview
+   before the system is useful? Too short and fit-scoring is weak; too long and
+   nobody finishes it. Resolve empirically at M1.
+2. **Source access terms.** Reddit and several data sources have shifting API
+   terms. Confirm what is permissible before M0's tool work.
+3. **Evidence strength rubric.** `anecdote | signal | proof` needs written
+   criteria so agents classify consistently, and `EvidenceScore` needs a defined
+   aggregation over `direction` x `strength` — a weighted tally, not a single
+   opaque number, so the founder can see what drives a verdict. Draft during M2.
+4. **Cheap-tier model selection.** Which specific model per provider fills the
+   cheap tier is a benchmark question, deferred to M3.
+
+## 10. Decisions
+
+| Decision | Chosen | Rejected |
+|---|---|---|
+| Audience | Product for founders; author is user #1 | Personal-only tool; portfolio project |
+| Build order | Walking skeleton — all agents shallow, then deepen | One agent deep first |
+| Topology | Supervisor + stateless specialists | Blackboard; sequential pipeline |
+| Stack | Python + LangGraph + LiteLLM + Postgres/pgvector | Claude Agent SDK (provider lock-in); raw hand-rolled loop |
+| Interface | CLI first, API-first orchestrator | Web app day one; chat-app frontend; notebook-only |
+| Provider | Agnostic adapter; `muse-spark-contributor` placeholder for all tiers, to be replaced | Single-provider build; picking real models before the spine exists |
+| Evals | Parallel with implementation, from first commit | After the system works |
+| Signal Scout | Full spec, built at M4 | Pulled forward to M2; deferred indefinitely; made the centerpiece |

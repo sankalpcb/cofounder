@@ -1,0 +1,20 @@
+services:
+  db:
+    image: pgvector/pgvector:pg17
+    environment:
+      POSTGRES_USER: founder
+      POSTGRES_PASSWORD: founder
+      POSTGRES_DB: founder
+    ports:
+      - "5433:5432"
+    volumes:
+      - founder_pgdata:/var/lib/postgresql/data
+      - ./migrations:/docker-entrypoint-initdb.d:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U founder -d founder"]
+      interval: 2s
+      timeout: 3s
+      retries: 15
+
+volumes:
+  founder_pgdata:

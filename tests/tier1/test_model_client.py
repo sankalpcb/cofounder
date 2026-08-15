@@ -1,0 +1,178 @@
+import json
+from types import SimpleNamespace
+
+import pytest
+from pydantic import BaseModel, Field
+
+from founder.models import Capability, ModelError, ModelClient, Tier
+
+pytestmark = pytest.mark.tier1
+
+
+class Answer(BaseModel):
+    verdict: str = Field(min_length=1)
+    score: float
+
+
+def a_response(content: str) -> SimpleNamespace:
+    """Mimics the shape LiteLLM returns."""
+    return SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(content=content))])
+
+
+class FakeCompletion:
+    """Stands in for litellm.completion. Records calls, replays scripted replies."""
+
+    def __init__(self, *contents: str):
+        self._contents = list(contents)
+        self.calls: list[dict] = []
+
+    def __call__(self, **kwargs):
+        self.calls.append(kwargs)
+        return a_response(self._contents.pop(0))
+
+
+def valid_json() -> str:
+    return json.dumps({"verdict": "proceed", "score": 0.7})
+
+
+def client(completion: FakeCompletion) -> ModelClient:
+    return ModelClient(completion=completion, api_key="k")
+
+
+def test_a_valid_reply_is_returned_as_the_requested_type():
+    answer = client(FakeCompletion(valid_json())).structured(
+        tier=Tier.STRONG, schema=Answer, system="s", user="u"
+    )
+
+    assert isinstance(answer, Answer)
+    assert answer.verdict == "proceed"
+
+
+def test_the_call_uses_the_model_the_tier_resolves_to():
+    # Agents name a capability band; which model fills it is the registry's
+    # business. Provider ids must never appear in agent code.
+    completion = FakeCompletion(valid_json())
+
+    client(completion).structured(tier=Tier.STRONG, schema=Answer, system="s", user="u")
+
+    assert completion.calls[0]["model"] == "meta_llama/muse-spark-contributor"
+
+
+def test_the_system_and_user_messages_are_sent_in_order():
+    completion = FakeCompletion(valid_json())
+
+    client(completion).structured(tier=Tier.MID, schema=Answer, system="be terse", user="a question")
+
+    assert completion.calls[0]["messages"] == [
+        {"role": "system", "content": "be terse"},
+        {"role": "user", "content": "a question"},
+    ]
+
+
+def test_the_schema_is_sent_so_the_provider_constrains_the_output():
+    # Repairing malformed output after the fact is far more expensive than
+    # having the provider refuse to emit it.
+    completion = FakeCompletion(valid_json())
+
+    client(completion).structured(tier=Tier.STRONG, schema=Answer, system="s", user="u")
+
+    response_format = completion.calls[0]["response_format"]
+    assert response_format["type"] == "json_schema"
+    assert "verdict" in response_format["json_schema"]["schema"]["properties"]
+
+
+def test_a_capability_the_tier_cannot_satisfy_is_refused_before_any_call():
+    # Failing loudly beats routing to a model that cannot do the job and
+    # producing a subtly broken agent.
+    completion = FakeCompletion(valid_json())
+
+    with pytest.raises(ValueError, match="does not support"):
+        client(completion).structured(
+            tier=Tier.CHEAP,
+            schema=Answer,
+            system="s",
+            user="u",
+            requires={Capability.VISION},
+        )
+
+    assert completion.calls == []
+
+
+def test_output_that_is_not_json_raises_a_model_error():
+    with pytest.raises(ModelError, match="not valid JSON"):
+        client(FakeCompletion("I think you should proceed!")).structured(
+            tier=Tier.STRONG, schema=Answer, system="s", user="u"
+        )
+
+
+def test_json_that_violates_the_schema_is_retried_once_with_the_error():
+    # Models recover from a named validation error far more often than from a
+    # bare repeat, so the failure is quoted back rather than hidden.
+    completion = FakeCompletion(json.dumps({"verdict": "", "score": 0.7}), valid_json())
+
+    answer = client(completion).structured(tier=Tier.STRONG, schema=Answer, system="s", user="u")
+
+    assert answer.verdict == "proceed"
+    assert len(completion.calls) == 2
+    assert "verdict" in completion.calls[1]["messages"][-1]["content"]
+
+
+def test_a_second_invalid_reply_raises_rather_than_retrying_forever():
+    invalid = json.dumps({"verdict": "", "score": 0.7})
+    completion = FakeCompletion(invalid, invalid)
+
+    with pytest.raises(ModelError, match="schema"):
+        client(completion).structured(tier=Tier.STRONG, schema=Answer, system="s", user="u")
+
+    assert len(completion.calls) == 2
+
+
+def test_the_api_key_is_passed_to_the_provider():
+    completion = FakeCompletion(valid_json())
+
+    client(completion).structured(tier=Tier.STRONG, schema=Answer, system="s", user="u")
+
+    assert completion.calls[0]["api_key"] == "k"
+
+
+def test_a_provider_failure_is_wrapped_rather_than_escaping_raw():
+    # Without this, any provider outage or auth problem reaches the founder as
+    # a litellm traceback. The adapter is the only place that knows the call
+    # was a model call at all, so it is where the error gets named.
+    def explode(**kwargs):
+        raise RuntimeError("Missing credentials")
+
+    with pytest.raises(ModelError, match="muse-spark-contributor"):
+        ModelClient(completion=explode, api_key=None).structured(
+            tier=Tier.STRONG, schema=Answer, system="s", user="u"
+        )
+
+
+def test_a_wrapped_provider_failure_keeps_the_original_cause():
+    def explode(**kwargs):
+        raise RuntimeError("Missing credentials")
+
+    with pytest.raises(ModelError) as excinfo:
+        ModelClient(completion=explode).structured(tier=Tier.STRONG, schema=Answer, system="s", user="u")
+
+    assert isinstance(excinfo.value.__cause__, RuntimeError)
+
+
+def test_a_provider_failure_is_not_retried():
+    # Retrying an auth failure or a 500 just doubles the wait before the same
+    # error. Only schema violations are worth a second attempt.
+    calls = []
+
+    def explode(**kwargs):
+        calls.append(kwargs)
+        raise RuntimeError("boom")
+
+    with pytest.raises(ModelError):
+        ModelClient(completion=explode).structured(tier=Tier.STRONG, schema=Answer, system="s", user="u")
+
+    assert len(calls) == 1
+
+
+def test_an_empty_reply_raises_rather_than_returning_a_hollow_object():
+    with pytest.raises(ModelError):
+        client(FakeCompletion("")).structured(tier=Tier.STRONG, schema=Answer, system="s", user="u")

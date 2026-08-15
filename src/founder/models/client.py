@@ -1,0 +1,108 @@
+"""The single place a model is called.
+
+Every model call in the system goes through here, which is what makes the
+provider-agnosticism requirement enforceable rather than aspirational: no
+provider SDK is imported outside this package, and agents name a capability
+tier rather than a model.
+
+The client only returns typed objects. Free text is never a valid return value
+for a specialist, so a client that could hand one back would be an open door.
+"""
+
+import json
+from collections.abc import Callable
+from typing import Any, TypeVar
+
+from pydantic import BaseModel, ValidationError
+
+from founder.models.registry import Capability, Tier, resolve
+
+T = TypeVar("T", bound=BaseModel)
+
+
+class ModelError(Exception):
+    """Raised when a model's reply cannot be turned into the requested type."""
+
+
+def _default_completion(**kwargs: Any) -> Any:
+    import litellm
+
+    return litellm.completion(**kwargs)
+
+
+class ModelClient:
+    def __init__(
+        self,
+        completion: Callable[..., Any] = _default_completion,
+        api_key: str | None = None,
+    ) -> None:
+        # The completion function is injected so tests exercise the real
+        # parsing, validation and retry logic without a network call.
+        self._completion = completion
+        self._api_key = api_key
+
+    def structured(
+        self,
+        *,
+        tier: Tier,
+        schema: type[T],
+        system: str,
+        user: str,
+        requires: set[Capability] | None = None,
+    ) -> T:
+        """Call the model filling ``tier`` and return a validated ``schema``.
+
+        One retry on a schema violation, with the validation error quoted back:
+        models correct a named error far more often than a bare repeat, and a
+        second failure is a prompt problem that retrying will not fix.
+        """
+        spec = resolve(tier, requires)
+        messages = [
+            {"role": "system", "content": system},
+            {"role": "user", "content": user},
+        ]
+
+        try:
+            return self._attempt(spec.model_id, schema, messages)
+        except ValidationError as first_failure:
+            messages = messages + [
+                {
+                    "role": "user",
+                    "content": (
+                        "Your previous reply did not satisfy the schema:\n"
+                        f"{first_failure}\n"
+                        "Return corrected JSON only."
+                    ),
+                }
+            ]
+
+        try:
+            return self._attempt(spec.model_id, schema, messages)
+        except ValidationError as second_failure:
+            raise ModelError(
+                f"{spec.model_id} did not satisfy the schema after a retry: {second_failure}"
+            ) from second_failure
+
+    def _attempt(self, model_id: str, schema: type[T], messages: list[dict]) -> T:
+        try:
+            response = self._completion(
+                model=model_id,
+                messages=messages,
+                api_key=self._api_key,
+                response_format={
+                    "type": "json_schema",
+                    "json_schema": {"name": schema.__name__, "schema": schema.model_json_schema()},
+                },
+            )
+        except Exception as exc:
+            # This adapter is the only layer that knows a model was called at
+            # all, so it is where a provider outage or auth failure gets named
+            # instead of surfacing as a provider SDK traceback. Not retried:
+            # a second attempt at a 401 just doubles the wait.
+            raise ModelError(f"calling {model_id} failed: {exc}") from exc
+        content = response.choices[0].message.content or ""
+        try:
+            payload = json.loads(content)
+        except json.JSONDecodeError as exc:
+            raise ModelError(f"{model_id} returned content that is not valid JSON: {content!r}") from exc
+        return schema.model_validate(payload)

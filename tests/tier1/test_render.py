@@ -1,0 +1,140 @@
+import uuid
+from datetime import datetime, timezone
+
+import pytest
+
+from founder.agents.contracts import (
+    Citation,
+    Derivation,
+    DerivationInput,
+    Finding,
+    MarketSize,
+    ResearchDossier,
+    Source,
+)
+from founder.agents.research import ResearchResult
+from founder.orchestrator.render import humanise_money, render_dossier
+
+pytestmark = pytest.mark.tier1
+
+SOURCE_ONE = Source(id=uuid.uuid4(), url="https://example.com/a", fetched_at=datetime.now(timezone.utc))
+SOURCE_TWO = Source(id=uuid.uuid4(), url="https://example.com/b", fetched_at=datetime.now(timezone.utc))
+
+
+def a_finding(claim: str = "clinics spend about $1,200 a year", source: Source = SOURCE_ONE) -> Finding:
+    return Finding(claim=claim, citations=[Citation(source_id=source.id, quote="spend roughly $1,200")])
+
+
+def a_dossier(**overrides) -> ResearchDossier:
+    fields = {
+        "findings": [a_finding()],
+        "sources": [SOURCE_ONE, SOURCE_TWO],
+        "confidence": 0.6,
+        "market_size": MarketSize(low=1e8, high=4e8, uncertainty="no public spend data"),
+        "incumbents": ["Dentrix"],
+        "why_now": "cloud migration",
+        "risks": ["incumbent lock-in"],
+    }
+    fields.update(overrides)
+    return ResearchDossier(**fields)
+
+
+def a_derivation() -> Derivation:
+    return Derivation(
+        inputs=[
+            DerivationInput(
+                name="clinics",
+                value=200_000.0,
+                citation=Citation(source_id=SOURCE_ONE.id, quote="about 200,000 clinics"),
+            )
+        ],
+        formula="clinics * 1200",
+        result=240_000_000.0,
+    )
+
+
+def test_every_claim_appears():
+    out = render_dossier(ResearchResult(dossier=a_dossier()))
+
+    assert "clinics spend about $1,200 a year" in out
+
+
+def test_a_claim_is_shown_with_the_source_it_rests_on():
+    # A claim printed without its source is indistinguishable from an
+    # unsourced one, which defeats the point of the whole pipeline.
+    out = render_dossier(ResearchResult(dossier=a_dossier()))
+
+    assert "[1]" in out
+    assert "https://example.com/a" in out
+
+
+def test_source_numbers_in_claims_match_the_source_list():
+    dossier = a_dossier(findings=[a_finding(source=SOURCE_TWO)])
+
+    out = render_dossier(ResearchResult(dossier=dossier))
+
+    claim_line = next(line for line in out.splitlines() if "clinics spend" in line)
+    assert "[2]" in claim_line
+
+
+def test_a_range_is_shown_with_its_uncertainty():
+    out = render_dossier(ResearchResult(dossier=a_dossier()))
+
+    assert "no public spend data" in out
+    assert "$100.0M" in out and "$400.0M" in out
+
+
+def test_a_derivation_shows_its_formula_and_result():
+    # The founder can only check arithmetic that is shown to them.
+    dossier = a_dossier(market_size=MarketSize(derivation=a_derivation()))
+
+    out = render_dossier(ResearchResult(dossier=dossier))
+
+    assert "clinics * 1200" in out
+    assert "$240.0M" in out
+
+
+def test_discarded_claims_are_reported_rather_than_hidden():
+    # How much a run had to throw away is the clearest signal of source
+    # quality; hiding it would make a bad run look like a good one.
+    result = ResearchResult(dossier=a_dossier(), discarded=[a_finding(claim="clinics spend $9,000")])
+
+    out = render_dossier(result)
+
+    assert "discarded" in out.lower()
+    assert "clinics spend $9,000" in out
+
+
+def test_a_clean_run_says_nothing_about_discards():
+    out = render_dossier(ResearchResult(dossier=a_dossier()))
+
+    assert "discarded" not in out.lower()
+
+
+def test_incumbents_risks_and_why_now_are_shown():
+    out = render_dossier(ResearchResult(dossier=a_dossier()))
+
+    assert "Dentrix" in out
+    assert "cloud migration" in out
+    assert "incumbent lock-in" in out
+
+
+def test_open_questions_are_shown_when_present():
+    out = render_dossier(ResearchResult(dossier=a_dossier(open_questions=["no data on churn"])))
+
+    assert "no data on churn" in out
+
+
+def test_a_dossier_with_no_findings_says_so_explicitly():
+    # An empty findings list rendered as a blank section reads like a clean
+    # run. It is the opposite.
+    out = render_dossier(ResearchResult(dossier=a_dossier(findings=[])))
+
+    assert "no supported claims" in out.lower()
+
+
+def test_money_is_abbreviated_by_magnitude():
+    assert humanise_money(240_000_000) == "$240.0M"
+    assert humanise_money(2_400_000_000) == "$2.4B"
+    assert humanise_money(24_000) == "$24.0K"
+    assert humanise_money(240) == "$240"

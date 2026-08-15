@@ -1,0 +1,45 @@
+[project]
+name = "founder"
+version = "0.1.0"
+description = "An agentic system that assists founders through the startup journey"
+requires-python = ">=3.11"
+dependencies = [
+    "pydantic>=2.9",
+    "litellm>=1.55",
+    "typer>=0.15",
+    "psycopg[binary]>=3.2",
+    "pgvector>=0.3",
+    "requests>=2.34.2",
+]
+
+[project.scripts]
+founder = "founder.orchestrator.cli:app"
+
+[dependency-groups]
+dev = [
+    "pytest>=8.3",
+    "pytest-asyncio>=0.24",
+    "vcrpy>=6.0",
+]
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/founder"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+asyncio_mode = "auto"
+# Live tests hit real APIs and cost money/quota; opt in with `-m live`.
+addopts = "-m 'not live'"
+markers = [
+    "live: hits real external APIs, requires keys, excluded from default runs",
+    "db: needs a reachable Postgres (docker compose up -d); skips when absent",
+    "tier1: contract tests - schema validity, required fields (no LLM, no network)",
+    "tier2: tool tests - against recorded fixtures (no LLM, no network)",
+    "tier3: groundedness - citations resolve and are supported by cached text",
+    "tier4: rubric evals via LLM judge (nightly, costs money)",
+    "tier5: adversarial evals per named failure mode (pre-release, costs money)",
+]

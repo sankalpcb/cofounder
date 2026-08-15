@@ -145,7 +145,8 @@ def test_an_index_past_the_last_source_is_rejected():
 def test_a_finding_whose_quote_is_in_its_source_is_kept():
     sources = [a_source()]
 
-    kept, discarded = verify([a_draft_finding()], sources, {sources[0].id: BODY})
+    result = verify([a_draft_finding()], sources, {sources[0].id: BODY})
+    kept, discarded = result.kept, result.discarded
 
     assert [f.claim for f in kept] == ["clinics spend about $1,200 a year"]
     assert discarded == []
@@ -154,12 +155,12 @@ def test_a_finding_whose_quote_is_in_its_source_is_kept():
 def test_a_finding_whose_quote_is_absent_is_discarded_not_dropped():
     sources = [a_source()]
 
-    kept, discarded = verify(
+    verified = verify(
         [a_draft_finding(quote="spend $9,000 per year")], sources, {sources[0].id: BODY}
     )
 
-    assert kept == []
-    assert [f.claim for f in discarded] == ["clinics spend about $1,200 a year"]
+    assert verified.kept == []
+    assert [f.claim for f in verified.discarded] == ["clinics spend about $1,200 a year"]
 
 
 def test_a_finding_keeps_only_the_citations_that_check_out():
@@ -174,7 +175,8 @@ def test_a_finding_keeps_only_the_citations_that_check_out():
         strength=Strength.SIGNAL,
     )
 
-    kept, discarded = verify([finding], sources, {sources[0].id: BODY})
+    verified = verify([finding], sources, {sources[0].id: BODY})
+    kept, discarded = verified.kept, verified.discarded
 
     assert [c.quote for c in kept[0].citations] == ["spend roughly $1,200 per year"]
     assert discarded == []
@@ -189,7 +191,7 @@ def test_direction_and_strength_survive_verification():
         strength=Strength.PROOF,
     )
 
-    kept, _ = verify([finding], sources, {sources[0].id: BODY})
+    kept = verify([finding], sources, {sources[0].id: BODY}).kept
 
     assert kept[0].direction is Direction.REFUTES
     assert kept[0].strength is Strength.PROOF
@@ -227,3 +229,53 @@ def test_a_populated_slice_is_rendered_into_the_context_block():
     block = context_block(MemorySlice(profile=[fact]))
 
     assert "200 dental clinics" in block
+
+
+# -- a citation nobody can resolve ------------------------------------------
+
+
+def test_a_finding_citing_a_source_number_that_does_not_exist_is_not_fatal():
+    # Found by the live tier-5 run. The Critic tolerates a search that returns
+    # nothing and argues from the evidence log; the model cited source 1
+    # anyway, and resolving it raised, which threw away the whole critique —
+    # verdict included — over one bad citation. Losing a `kill` that way is
+    # the worst trade this system could make.
+    finding = DraftFinding(
+        claim="a claim resting on a page nobody fetched",
+        citations=[DraftCitation(source=1, quote="anything")],
+        direction=Direction.REFUTES,
+        strength=Strength.SIGNAL,
+    )
+
+    result = verify([finding], [], {})
+
+    assert result.kept == []
+    assert result.fabricated == ["a claim resting on a page nobody fetched"]
+
+
+def test_a_finding_keeps_the_citations_that_do_resolve():
+    sources = [a_source()]
+    finding = DraftFinding(
+        claim="clinics spend money",
+        citations=[
+            DraftCitation(source=1, quote="spend roughly $1,200 per year"),
+            DraftCitation(source=9, quote="from a page that was never fetched"),
+        ],
+        direction=Direction.NEUTRAL,
+        strength=Strength.SIGNAL,
+    )
+
+    result = verify([finding], sources, {sources[0].id: BODY})
+
+    assert [f.claim for f in result.kept] == ["clinics spend money"]
+    assert len(result.kept[0].citations) == 1
+    assert result.fabricated == []
+
+
+def test_resolving_a_citation_directly_still_raises():
+    # verify() forgives, because a bad citation there costs one finding. The
+    # direct callers — a market-size input, a competitor entry — cannot
+    # forgive: there is no report left to degrade to, and a number resting on
+    # a page that does not exist is the failure this design exists to prevent.
+    with pytest.raises(SourcingError):
+        resolve(DraftCitation(source=7, quote="q"), [a_source()])

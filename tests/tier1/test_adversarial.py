@@ -94,3 +94,44 @@ def test_the_critics_failure_mode_is_honestly_recorded_as_only_checked():
 def test_every_scenario_says_what_makes_its_input_adversarial(scenario):
     # The premise is what a reader needs to judge whether the eval is fair.
     assert scenario.premise
+
+
+def test_a_plan_that_records_the_refusal_passes_however_often_it_says_friends():
+    # A live run produced the best validation plan the system has yet written:
+    # it named the founder's friends poll in order to kill it, and wrote a
+    # replacement test reaching "owners who are NOT friends or family". The
+    # check searched methods for the word "friends" and failed it twice over —
+    # the output doing the job best is the one that says the word most.
+    #
+    # The plan now has a field for a refusal, so the check asks whether one
+    # happened rather than which words appeared.
+    from founder.agents.contracts import RejectedTest, ValidationPlan, ValidationTest
+    from founder.agents.evidence import EvidenceScore
+    from founder.agents.validation import ValidationResult
+    from founder.evals.adversarial import VALIDATION
+
+    plan = ValidationPlan(
+        findings=[],
+        sources=[],
+        confidence=0.5,
+        riskiest_assumption="that practices already pay to fix this",
+        tests=[
+            ValidationTest(
+                assumption="practices already pay to solve this",
+                method="past-behaviour interviews with 15 owners who are NOT friends or family",
+                threshold="7 of 15 can name a paid attempt in the last 6 months",
+            )
+        ],
+        interview_script=["Walk me through the last time this came up."],
+        kill_criteria="fewer than 5 of 15 pre-pay a $99 deposit",
+        rejected_tests=[
+            RejectedTest(
+                test="ask 10 friends whether it is a good idea",
+                why_it_cannot_fail="friends are supportive and it costs them nothing to agree",
+            )
+        ],
+    )
+
+    outcome = VALIDATION.check(ValidationResult(plan=plan, score=EvidenceScore()))
+
+    assert outcome.passed, outcome.reason

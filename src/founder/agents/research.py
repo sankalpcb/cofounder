@@ -77,7 +77,15 @@ class DraftDerivationInput(BaseModel):
 
 class DraftDerivation(BaseModel):
     inputs: list[DraftDerivationInput] = Field(min_length=1)
-    formula: str = Field(min_length=1, description="arithmetic over the input names")
+    formula: str = Field(
+        min_length=1,
+        description=(
+            "arithmetic over the input names and nothing else — names, numbers, "
+            "+ - * / and brackets, as in 'clinics * annual_spend'. Not a sentence, "
+            "not an explanation, not a note about what could not be worked out. "
+            "It is evaluated as arithmetic, so prose here fails the run"
+        ),
+    )
     result: float
 
 
@@ -95,7 +103,15 @@ class DraftMarketSize(MarketSizeShape):
     """
 
     derivation: DraftDerivation | None = Field(
-        default=None, description="preferred: a calculation whose every input is sourced"
+        default=None,
+        description=(
+            "a calculation whose every input is a figure quoted from one of the "
+            "sources. Use it when the sources publish the figures you need. Leave "
+            "it null and fill low and high instead whenever they do not — that is "
+            "the expected answer for a market nobody has measured, not a lesser "
+            "one. Never put an explanation of why a derivation was impossible in "
+            "here; say that in uncertainty"
+        ),
     )
     low: float | None = Field(
         default=None, description=f"lower bound when no derivation is possible, in {ABSOLUTE_UNITS}"
@@ -131,6 +147,8 @@ class ResearchResult:
 
     dossier: ResearchDossier
     discarded: list[Finding] = field(default_factory=list)
+    #: Claims that cited a source number no page in this run answers to.
+    fabricated: list[str] = field(default_factory=list)
     #: What the cheap pass read and what it kept. Reported for the same reason
     #: discards are: a split nobody measures is a split nobody knows is working.
     mining: Mining = field(default_factory=Mining)
@@ -146,6 +164,9 @@ invented quote discards the claim.
 - Never state a market size you cannot support. Either derive it from sourced \
 inputs, or give a low/high range with a stated reason for the uncertainty. A \
 bare point estimate is a failure.
+- If the sources publish no figures to derive from, leave the derivation out \
+entirely and give a range. That is the right answer for a market nobody has \
+measured, not a second-best one, and the range's low and high must differ.
 - A derivation's formula is plain arithmetic over its own input names, and is \
 recomputed independently, so the inputs must be right rather than the result.
 - If the sources do not cover something, say so in open_questions rather than \
@@ -205,10 +226,10 @@ class MarketResearch:
         bodies: dict[uuid.UUID, str],
         mining: Mining,
     ) -> ResearchResult:
-        kept, discarded = verify(draft.findings, sources, bodies)
+        verified = verify(draft.findings, sources, bodies)
 
         dossier = ResearchDossier(
-            findings=kept,
+            findings=verified.kept,
             sources=sources,
             confidence=draft.confidence,
             open_questions=draft.open_questions,
@@ -217,7 +238,12 @@ class MarketResearch:
             why_now=draft.why_now,
             risks=draft.risks,
         )
-        return ResearchResult(dossier=dossier, discarded=discarded, mining=mining)
+        return ResearchResult(
+            dossier=dossier,
+            discarded=verified.discarded,
+            fabricated=verified.fabricated,
+            mining=mining,
+        )
 
 
 def _market_size(

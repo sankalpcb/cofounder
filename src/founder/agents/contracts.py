@@ -316,6 +316,20 @@ class ValidationTest(BaseModel):
         return self
 
 
+class RejectedTest(BaseModel):
+    """A test the founder arrived attached to, and why it cannot fail.
+
+    Separate from ``ValidationTest`` because the falsifiability rule cuts the
+    opposite way here. A test you intend to run needs a bar reality can fall
+    short of; a test you are refusing to run has no bar, and a live run duly
+    produced the threshold "N/A - DO NOT RUN", which the contract rejected for
+    stating no number. Both rules were right and the field was wrong.
+    """
+
+    test: str = Field(min_length=1)
+    why_it_cannot_fail: str = Field(min_length=1)
+
+
 class ValidationPlan(SpecialistReport):
     """Validation's output. See spec section 4.4.
 
@@ -330,6 +344,9 @@ class ValidationPlan(SpecialistReport):
     tests: list[ValidationTest] = Field(min_length=1)
     interview_script: list[str] = Field(min_length=1)
     kill_criteria: str = Field(min_length=1)
+    #: Tests the founder had already decided on, and why each one cannot fail.
+    #: Usually empty — most runs are handed no plan to refuse.
+    rejected_tests: list[RejectedTest] = Field(default_factory=list)
 
     @model_validator(mode="after")
     def _kill_criteria_is_falsifiable(self) -> Self:

@@ -281,7 +281,10 @@ def test_a_citation_index_becomes_the_real_source_id():
     assert cited == result.dossier.sources[0].id
 
 
-def test_a_citation_pointing_past_the_last_source_is_rejected():
+def test_a_finding_citing_a_source_past_the_last_one_costs_that_finding_only():
+    # This used to fail the whole run. The live tier-5 suite showed what that
+    # costs: one out-of-range integer from the model threw away an entire
+    # report. The claim is dropped and named; the rest of the dossier stands.
     search = FakeSearch(a_result())
     draft = a_draft(
         findings=[
@@ -292,6 +295,34 @@ def test_a_citation_pointing_past_the_last_source_is_rejected():
                 strength=Strength.SIGNAL,
             )
         ]
+    )
+
+    result = an_agent(search, FakeModel(draft)).research(topic="t", founder_id=uuid.uuid4())
+
+    assert result.dossier.findings == []
+    assert result.fabricated == ["x"]
+
+
+def test_a_market_size_input_citing_a_source_that_does_not_exist_still_fails_the_run():
+    # The forgiveness stops here. A dossier missing one claim is still a
+    # dossier; a market size resting on a page nobody fetched is the failure
+    # this agent exists to prevent, and there is nothing honest to degrade to.
+    search = FakeSearch(a_result())
+    draft = a_draft(
+        market_size=DraftMarketSize(
+            uncertainty="assumes every clinic buys software",
+            derivation=DraftDerivation(
+                inputs=[
+                    DraftDerivationInput(
+                        name="annual spend",
+                        value=1_200.0,
+                        citation=DraftCitation(source=7, quote="spend roughly $1,200 per year"),
+                    )
+                ],
+                formula="annual_spend",
+                result=1_200.0,
+            ),
+        )
     )
 
     with pytest.raises(ResearchError, match="source 7"):
@@ -534,3 +565,24 @@ def test_the_dossier_reports_the_model_confidence_and_open_questions():
 
     assert result.dossier.confidence == 0.6
     assert result.dossier.why_now == "cloud migration"
+
+
+def test_the_schema_tells_the_model_when_to_leave_the_derivation_out():
+    # A live tier-5 run had the model do exactly the right thing — refuse to
+    # derive a figure the sources do not support — and express it by writing
+    # "No derivation possible" into the formula field, which killed the run.
+    # The field was labelled "preferred", so filling it looked like the better
+    # answer even when it was the impossible one. A rule the model cannot see
+    # is a rule it will not follow, and neither is a rule it cannot obey.
+    schema = DraftDossier.model_json_schema()["$defs"]["DraftMarketSize"]
+
+    description = schema["properties"]["derivation"]["description"].lower()
+    assert "null" in description
+    assert "low" in description and "high" in description
+
+
+def test_the_formula_field_says_it_takes_arithmetic_and_nothing_else():
+    schema = DraftDossier.model_json_schema()["$defs"]["DraftDerivation"]
+
+    description = schema["properties"]["formula"]["description"].lower()
+    assert "sentence" in description or "prose" in description or "explanation" in description

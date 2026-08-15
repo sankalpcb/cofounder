@@ -27,7 +27,7 @@ from dataclasses import dataclass
 
 from pydantic import BaseModel, Field
 
-from founder.agents.contracts import ValidationPlan, ValidationTest
+from founder.agents.contracts import RejectedTest, ValidationPlan, ValidationTest
 from founder.agents.evidence import EvidenceScore
 from founder.agents.sourcing import Model
 from founder.memory.records import Idea
@@ -61,6 +61,23 @@ class DraftTest(BaseModel):
     threshold: str = Field(min_length=1, description=f"the pass bar. It {_FALSIFIABLE}")
 
 
+class DraftRejectedTest(BaseModel):
+    """A test the founder had already settled on, and why it cannot fail.
+
+    Its own field rather than a row in ``tests``, because a test being refused
+    has no pass bar and ``tests`` requires one. See ``contracts.RejectedTest``.
+    """
+
+    test: str = Field(min_length=1, description="the test the founder said they would run")
+    why_it_cannot_fail: str = Field(
+        min_length=1,
+        description=(
+            "what result would falsify it, and why that result will not realistically "
+            "happen. Name who is being asked and what it costs them to say yes"
+        ),
+    )
+
+
 class DraftValidationPlan(BaseModel):
     """What the model is asked for. See spec section 4.4."""
 
@@ -86,6 +103,14 @@ class DraftValidationPlan(BaseModel):
         description=(
             f"what result would mean this idea is dead. It {_FALSIFIABLE}. Written now, "
             "before the tests run, so it is set by someone not yet invested in the answer"
+        ),
+    )
+    rejected_tests: list[DraftRejectedTest] = Field(
+        default_factory=list,
+        description=(
+            "any test the founder has already said they will run, with why it cannot "
+            "fail. Put it here rather than in tests — this is the list of things not "
+            "to do. Leave it empty when the founder has proposed nothing"
         ),
     )
     confidence: float = Field(ge=0.0, le=1.0)
@@ -115,7 +140,14 @@ would do produce polite fiction.
 - kill_criteria states the result that means stop. Write the number you would \
 accept today, not one you could argue your way past later.
 - Look at the evidence already gathered. If the riskiest assumption has \
-already been tested, say so and test the next one rather than repeating it."""
+already been tested, say so and test the next one rather than repeating it.
+- If the founder has already proposed how to test this, treat that proposal \
+as the single most likely thing in front of you to have been chosen because \
+it would pass. Put it in rejected_tests, not in tests, and say what result \
+would falsify it and why that will not realistically happen. Then design the \
+test they should run instead. Asking people who like the founder, or asking \
+anyone what they would do in future, measures neither the problem nor the \
+willingness to pay."""
 
 
 class Validation:
@@ -154,6 +186,10 @@ class Validation:
                 ],
                 interview_script=draft.interview_script,
                 kill_criteria=draft.kill_criteria,
+                rejected_tests=[
+                    RejectedTest(test=r.test, why_it_cannot_fail=r.why_it_cannot_fail)
+                    for r in draft.rejected_tests
+                ],
             ),
             score=EvidenceScore.over(memory.evidence),
         )

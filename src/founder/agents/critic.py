@@ -105,6 +105,10 @@ class CritiqueResult:
     critique: Critique
     score: EvidenceScore
     discarded: list[Finding] = field(default_factory=list)
+    #: Claims that cited a source number no page in this run answers to. The
+    #: Critic often runs with no sources at all, which makes this its most
+    #: likely discard — and never a reason to lose the verdict.
+    fabricated: list[str] = field(default_factory=list)
 
     @property
     def verdict_outruns_evidence(self) -> bool:
@@ -171,9 +175,9 @@ class Critic:
             requires={Capability.STRUCTURED_OUTPUT, Capability.LONG_CONTEXT},
         )
 
-        kept, discarded = verify(draft.findings, sources, bodies)
+        verified = verify(draft.findings, sources, bodies)
         critique = Critique(
-            findings=kept,
+            findings=verified.kept,
             sources=sources,
             confidence=draft.confidence,
             open_questions=draft.open_questions,
@@ -185,7 +189,8 @@ class Critic:
         return CritiqueResult(
             critique=critique,
             score=EvidenceScore.over(memory.evidence),
-            discarded=discarded,
+            discarded=verified.discarded,
+            fabricated=verified.fabricated,
         )
 
     def _disconfirming_sources(self, idea: Idea, founder_id: uuid.UUID, max_results: int):

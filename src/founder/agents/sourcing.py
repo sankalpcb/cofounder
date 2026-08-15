@@ -129,22 +129,57 @@ def resolve(citation: DraftCitation, sources: Sequence[Source]) -> Citation:
     return Citation(source_id=sources[citation.source - 1].id, quote=citation.quote)
 
 
+@dataclass(frozen=True)
+class Verification:
+    """The three things a batch of drafted findings can turn out to be.
+
+    Two outcomes were assumed at first, and a live tier-5 run found the third.
+    A claim can be supported by the page it cites, unsupported by it, or cite
+    a source number that does not correspond to any page this run fetched.
+
+    The third is not representable as a ``Finding`` — a finding must cite
+    something — which is why it is a separate list of claims rather than a
+    third pile of the same type.
+    """
+
+    kept: list[Finding] = field(default_factory=list)
+    discarded: list[Finding] = field(default_factory=list)
+    #: Claims whose every citation pointed at a source number nobody fetched.
+    fabricated: list[str] = field(default_factory=list)
+
+
 def verify(
     drafts: Sequence[DraftFinding],
     sources: Sequence[Source],
     bodies: Mapping[uuid.UUID, str],
-) -> tuple[list[Finding], list[Finding]]:
-    """Split findings into those their sources support and those they do not.
+) -> Verification:
+    """Sort findings by what actually backs them.
 
     Discards are returned rather than logged away: how much a run had to throw
     out is the most direct read on whether its sources were any good, and a
     run that invented half its claims should be visible as such.
+
+    A citation pointing past the end of the source list is forgiven *here* and
+    nowhere else. Citation by index makes a fabricated source id inexpressible,
+    but it leaves an out-of-range integer perfectly expressible, and the live
+    suite duly found a model writing one — against the Critic, which runs with
+    no sources at all when the web has nothing to say. Raising cost the entire
+    critique, verdict included, over a single bad number. One finding is the
+    right price for that mistake. The direct callers of ``resolve`` still
+    raise, because a market size resting on a page that does not exist has no
+    honest report to degrade to.
     """
     kept: list[Finding] = []
     discarded: list[Finding] = []
+    fabricated: list[str] = []
 
     for draft in drafts:
-        citations = [resolve(citation, sources) for citation in draft.citations]
+        resolvable = [c for c in draft.citations if c.source <= len(sources)]
+        if not resolvable:
+            fabricated.append(draft.claim)
+            continue
+
+        citations = [resolve(citation, sources) for citation in resolvable]
         supported = [c for c in citations if quote_is_supported(c.quote, bodies.get(c.source_id, ""))]
         finding = Finding(
             claim=draft.claim,
@@ -156,7 +191,7 @@ def verify(
         )
         (kept if supported else discarded).append(finding)
 
-    return kept, discarded
+    return Verification(kept=kept, discarded=discarded, fabricated=fabricated)
 
 
 def number_sources(sources: Sequence[Source], bodies: Mapping[uuid.UUID, str]) -> str:
@@ -278,9 +313,11 @@ def mine(
             kept += len(body)
             continue
 
-        text = _PASSAGE_SEPARATOR.join(supported)
-        reading[source.id] = text
-        kept += len(text)
+        reading[source.id] = _PASSAGE_SEPARATOR.join(supported)
+        # The passages, not the joined text: the separators are this system's
+        # own punctuation, and counting them would flatter the saving by a
+        # little every run and by more the more passages survived.
+        kept += sum(len(passage) for passage in supported)
 
     return Mining(reading=reading, fell_back=fell_back, skipped=skipped, read=read, kept=kept)
 

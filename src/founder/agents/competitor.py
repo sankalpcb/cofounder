@@ -102,6 +102,8 @@ class DraftCompetitorMap(BaseModel):
 class CompetitorResult:
     map: CompetitorMap
     discarded: list[Finding] = field(default_factory=list)
+    #: Claims that cited a source number no page in this run answers to.
+    fabricated: list[str] = field(default_factory=list)
     #: Entries dropped because their quote was not in the page they cited.
     dropped_entries: list[str] = field(default_factory=list)
     #: What the cheap reading pass read and what it kept.
@@ -177,7 +179,7 @@ class CompetitorAgent:
     def _assemble(
         self, draft: DraftCompetitorMap, sources, bodies, mining: Mining
     ) -> CompetitorResult:
-        kept, discarded = verify(draft.findings, sources, bodies)
+        verified = verify(draft.findings, sources, bodies)
         dropped: list[str] = []
 
         competitors = []
@@ -207,7 +209,7 @@ class CompetitorAgent:
 
         return CompetitorResult(
             map=CompetitorMap(
-                findings=kept,
+                findings=verified.kept,
                 sources=sources,
                 confidence=draft.confidence,
                 open_questions=draft.open_questions,
@@ -217,7 +219,8 @@ class CompetitorAgent:
                 graveyard=graveyard,
                 moat_assessment=draft.moat_assessment,
             ),
-            discarded=discarded,
+            discarded=verified.discarded,
+            fabricated=verified.fabricated,
             dropped_entries=dropped,
             mining=mining,
         )

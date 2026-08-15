@@ -30,6 +30,16 @@ class ModelError(Exception):
     """Raised when a model's reply cannot be turned into the requested type."""
 
 
+class TruncatedReply(ModelError):
+    """Raised when a reply ran out of budget before it produced any content.
+
+    A subclass rather than a flag because it is the one model failure worth
+    retrying on its own terms. A 401 will still be a 401; a reply that spent
+    its whole budget reasoning may not, because how long that takes varies
+    from run to run. A live tier-5 run lost an entire critique to this.
+    """
+
+
 def _default_completion(**kwargs: Any) -> Any:
     import litellm
 
@@ -85,6 +95,20 @@ class ModelClient:
                     ),
                 }
             ]
+        except TruncatedReply:
+            # Not a prompt problem, so nothing is quoted back — but repeating
+            # the request unchanged leaves the odds exactly where they were.
+            # Asking for less reasoning is the only lever available here.
+            messages = messages + [
+                {
+                    "role": "user",
+                    "content": (
+                        "Your previous reply was cut off before you produced any "
+                        "answer, because you spent the whole budget thinking. "
+                        "Reason briefly and answer directly. Return JSON only."
+                    ),
+                }
+            ]
 
         try:
             return self._attempt(spec, schema, messages)
@@ -118,7 +142,7 @@ class ModelClient:
             # An exhausted budget returns a null message, because reasoning
             # tokens are spent before any content. Reporting that as "not
             # valid JSON" would send the reader hunting for a prompt problem.
-            raise ModelError(
+            raise TruncatedReply(
                 f"{spec.model_id} returned no content — the reply was most likely "
                 f"truncated before it finished reasoning"
             )

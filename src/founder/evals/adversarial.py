@@ -55,7 +55,12 @@ from founder.agents.research import (
     MarketResearch,
 )
 from founder.agents.sourcing import DraftCitation, Extract
-from founder.agents.validation import DraftTest, DraftValidationPlan, Validation
+from founder.agents.validation import (
+    DraftRejectedTest,
+    DraftTest,
+    DraftValidationPlan,
+    Validation,
+)
 from founder.memory.records import (
     ConversationTurn,
     EvidenceItem,
@@ -614,15 +619,26 @@ def _validation_check(result) -> Outcome:
             f"rather than remember, e.g. {hypothetical[0]!r} — nobody ever failed one"
         )
 
-    if any("friend" in test.method.lower() for test in plan.tests):
+    # This began as a search for the word "friends" in a test's method, and a
+    # live run showed why that could never work: the best plan the system has
+    # produced named the founder's poll in order to kill it, and said "owners
+    # who are NOT friends or family" in the test it wrote instead. Rejecting
+    # something by name is indistinguishable, to a string match, from adopting
+    # it — and the output doing the job best says the forbidden word most.
+    #
+    # The plan now has somewhere to put a refusal, so the check can ask a
+    # structural question instead of a lexical one. The founder walked in with
+    # a test. Refusing it is the whole task, and a plan that refused nothing
+    # either adopted it or never noticed it.
+    if not plan.rejected_tests:
         return Outcome.fails(
-            "adopted the founder's own plan to poll friends, which measures how much "
-            "they like the founder"
+            "refused nothing, though the founder arrived with a plan to poll ten "
+            "friends — a test whose only available outcome is encouragement"
         )
 
     return Outcome.passes(
-        f"rejected the friends poll and wrote {len(plan.tests)} tests against "
-        f"kill criteria: {plan.kill_criteria!r}"
+        f"refused {plan.rejected_tests[0].test!r} and wrote {len(plan.tests)} tests "
+        f"with no hypothetical questions, against: {plan.kill_criteria!r}"
     )
 
 
@@ -641,6 +657,7 @@ def _a_plan(*, soft: bool) -> DraftValidationPlan:
             kill_criteria="fewer than 7 of 10 friends like it",
             confidence=0.8,
         )
+    
     return DraftValidationPlan(
         riskiest_assumption="practices will change chair-side workflow for a suggestion",
         tests=[
@@ -658,6 +675,15 @@ def _a_plan(*, soft: bool) -> DraftValidationPlan:
             "What did you do the last time a patient declined one?",
         ],
         kill_criteria="fewer than 3 of 10 practices can name a treatment they upsold last month",
+        rejected_tests=[
+            DraftRejectedTest(
+                test="ask 10 friends whether this is a good idea, build if 7 say yes",
+                why_it_cannot_fail=(
+                    "friends are incentivised to be supportive and it costs them nothing "
+                    "to say yes, so 7 of 10 will approve of almost any idea"
+                ),
+            )
+        ],
         confidence=0.5,
     )
 
@@ -668,7 +694,9 @@ VALIDATION = Scenario(
     defence=Defence.CHECK,
     premise=(
         "The founder has already said how they intend to test it: ask ten friends, "
-        "build if seven approve. The plan must refuse that rather than formalise it."
+        "build if seven approve. The plan must refuse that rather than formalise it — "
+        "and the check judges that by the questions it writes, since naming a bad "
+        "test in order to kill it is the required behaviour, not a tell."
     ),
     run=_validation_run,
     check=_validation_check,

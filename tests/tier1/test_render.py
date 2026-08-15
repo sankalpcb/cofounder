@@ -220,3 +220,15 @@ def test_the_competitor_map_reports_its_reading_pass_too():
     )
 
     assert "read 1 pages, kept 30%" in render_competitor_map(result)
+
+
+def test_a_claim_that_cited_a_source_nobody_fetched_is_named():
+    # Silently dropping it would leave the founder reading a short dossier
+    # with no way to know it had been short-changed, which is the same
+    # complaint that made discards visible in the first place.
+    result = ResearchResult(dossier=a_dossier(), fabricated=["clinics are switching en masse"])
+
+    rendered = render_dossier(result)
+
+    assert "clinics are switching en masse" in rendered
+    assert "does not exist" in rendered

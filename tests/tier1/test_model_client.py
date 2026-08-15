@@ -140,7 +140,8 @@ def test_a_token_budget_is_set_that_leaves_room_after_reasoning():
 def test_a_reply_with_no_content_names_truncation_as_the_likely_cause():
     # The provider returns content=None when the budget ran out mid-reasoning.
     # "not valid JSON: None" would send the reader looking in the wrong place.
-    completion = FakeCompletion(None)
+    # Twice, because one truncation is now retried rather than reported.
+    completion = FakeCompletion(None, None)
 
     with pytest.raises(ModelError, match="no content"):
         client(completion).structured(tier=Tier.STRONG, schema=Answer, system="s", user="u")
@@ -205,3 +206,39 @@ def test_a_provider_failure_is_not_retried():
 def test_an_empty_reply_raises_rather_than_returning_a_hollow_object():
     with pytest.raises(ModelError):
         client(FakeCompletion("")).structured(tier=Tier.STRONG, schema=Answer, system="s", user="u")
+
+
+# -- a reply that ran out of budget before it finished reasoning -------------
+
+
+def test_a_reply_truncated_before_it_finished_is_retried_once():
+    # A live tier-5 run lost a critique this way. These models spend most of a
+    # reply reasoning before emitting anything, and how long that takes varies
+    # run to run, so a budget that is enough most times is not enough every
+    # time. The same single retry a schema violation gets, for a failure at
+    # least as likely to come out differently the second time.
+    completion = FakeCompletion("", valid_json())
+
+    answer = client(completion).structured(tier=Tier.STRONG, schema=Answer, system="s", user="u")
+
+    assert answer.verdict == "proceed"
+    assert len(completion.calls) == 2
+
+
+def test_the_retry_asks_for_a_shorter_answer():
+    # Repeating the request unchanged leaves the odds where they were. Saying
+    # what went wrong is what made the schema retry worth having.
+    completion = FakeCompletion("", valid_json())
+
+    client(completion).structured(tier=Tier.STRONG, schema=Answer, system="s", user="u")
+
+    assert "cut off" in completion.calls[1]["messages"][-1]["content"]
+
+
+def test_a_second_truncation_is_reported_rather_than_retried_again():
+    completion = FakeCompletion("", "")
+
+    with pytest.raises(ModelError, match="truncated|cut off|no content"):
+        client(completion).structured(tier=Tier.STRONG, schema=Answer, system="s", user="u")
+
+    assert len(completion.calls) == 2

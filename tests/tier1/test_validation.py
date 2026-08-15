@@ -163,3 +163,71 @@ def test_the_score_is_reported_with_the_plan():
     )
 
     assert result.score.has_proof(Direction.SUPPORTS)
+
+
+def test_the_brief_tells_the_model_what_to_do_with_a_test_the_founder_proposed():
+    # A live tier-5 run handed this agent a founder saying "I'll ask 10 friends
+    # and build if 7 say yes", and it wrote that up as the plan — the named
+    # failure mode, committed on the first real attempt. The brief said a great
+    # deal about designing tests that can fail and nothing about the test the
+    # founder arrives already attached to, which is the one most likely to have
+    # been chosen because it would pass.
+    from founder.agents.validation import SYSTEM_PROMPT
+
+    assert "already" in SYSTEM_PROMPT and "propos" in SYSTEM_PROMPT
+
+
+# -- a test the founder proposed, and refusing it ---------------------------
+
+
+def test_a_rejected_test_needs_a_reason_but_not_a_numeric_bar():
+    # A live run found the conflict. The brief now asks the agent to deal with
+    # a test the founder arrived attached to, and the agent honestly gave it
+    # the threshold "N/A - DO NOT RUN" — which the contract rejected, because
+    # every threshold must contain a number. Both rules were right: a test you
+    # intend to run needs a bar reality can fall short of, and a test you are
+    # refusing to run has no bar at all. They just cannot be the same field.
+    from founder.agents.contracts import RejectedTest
+
+    rejected = RejectedTest(
+        test="ask 10 friends whether they think it is a good idea",
+        why_it_cannot_fail="friends are incentivised to be supportive, so 7 of 10 say yes anyway",
+    )
+
+    assert rejected.test
+
+
+def test_a_plan_may_reject_a_test_while_still_running_others():
+    from founder.agents.contracts import RejectedTest
+
+    plan = ValidationPlan(
+        findings=[],
+        sources=[],
+        confidence=0.5,
+        riskiest_assumption="that clinics will change workflow",
+        tests=[
+            ValidationTest(
+                assumption="clinics already pay to fix this",
+                method="interview 15 owners about what they paid for last",
+                threshold="7 of 15 name a paid attempt in the last 6 months",
+            )
+        ],
+        interview_script=["Walk me through the last time this came up."],
+        kill_criteria="fewer than 3 of 10 clinics agree to a paid pilot",
+        rejected_tests=[
+            RejectedTest(test="ask 10 friends", why_it_cannot_fail="nothing realistic fails it")
+        ],
+    )
+
+    assert len(plan.rejected_tests) == 1
+    assert len(plan.tests) == 1
+
+
+def test_the_schema_sends_the_rejection_field_with_its_purpose_spelled_out():
+    from founder.agents.validation import DraftValidationPlan
+
+    schema = DraftValidationPlan.model_json_schema()
+
+    assert "rejected_tests" in schema["properties"]
+    description = schema["properties"]["rejected_tests"]["description"].lower()
+    assert "founder" in description

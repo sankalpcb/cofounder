@@ -128,3 +128,17 @@ def test_the_saving_is_reported_as_characters_kept_against_characters_read():
 
     assert mining.read == len(BODY)
     assert mining.kept == len(RELEVANT)
+
+
+def test_the_separators_between_passages_do_not_count_as_text_kept():
+    # kept/read is a claim about how much of the page survived. The markers
+    # inserted between passages are this system's own punctuation, not the
+    # page's, and counting them would flatter the saving by a little in every
+    # run and by more the more passages were kept.
+    source = a_source()
+    body = f"{RELEVANT} {BOILERPLATE} There are 50 states."
+    miner = FakeMiner(Extract(passages=[RELEVANT, "There are 50 states."]))
+
+    mining = mine(model=miner, query="clinics", sources=[source], bodies={source.id: body})
+
+    assert mining.kept == len(RELEVANT) + len("There are 50 states.")

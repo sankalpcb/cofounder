@@ -84,11 +84,29 @@ def render_dossier(result: ResearchResult) -> str:
         lines += ["", f"DISCARDED ({len(result.discarded)} unsupported by their sources)"]
         lines += [f"  ✗ {finding.claim}" for finding in result.discarded]
 
+    lines += _fabricated_lines(result.fabricated)
+
     lines += ["", "SOURCES"]
     lines += [f"  [{numbers[source.id]}] {source.url}" for source in dossier.sources]
     lines += ["", f"confidence: {dossier.confidence:.0%}", *_reading_line(result.mining)]
 
     return "\n".join(lines)
+
+
+def _fabricated_lines(claims: Sequence[str]) -> list[str]:
+    """Claims that cited a source number no page in the run answers to.
+
+    Separate from the discard list because it is a different mistake and a
+    worse one. A discarded claim rested on a real page that did not say what
+    it was said to say; these rested on nothing at all.
+    """
+    if not claims:
+        return []
+    return [
+        "",
+        f"DROPPED ({len(claims)} citing a source that does not exist)",
+        *[f"  ✗ {claim}" for claim in claims],
+    ]
 
 
 def _reading_line(mining: Mining) -> list[str]:
@@ -233,6 +251,18 @@ def render_validation(result: ValidationResult) -> str:
             f"      passes if: {test.threshold}",
         ]
 
+    if plan.rejected_tests:
+        # Above the interview script, because a founder who arrived with a
+        # plan needs to see it refused before they read the replacement — and
+        # because being told why your own test cannot fail is the single most
+        # useful thing this agent produces.
+        lines += ["", "TESTS NOT WORTH RUNNING"]
+        for rejected in plan.rejected_tests:
+            lines += [
+                f"  ✗ {rejected.test}",
+                f"      why it cannot fail: {rejected.why_it_cannot_fail}",
+            ]
+
     lines += ["", "INTERVIEW SCRIPT"]
     lines += [f"  {index}. {question}" for index, question in enumerate(plan.interview_script, 1)]
 
@@ -299,6 +329,11 @@ def render_critique(result: CritiqueResult) -> str:
     if result.discarded:
         lines += ["", f"DISCARDED ({len(result.discarded)} unsupported by their sources)"]
         lines += [f"  ✗ {finding.claim}" for finding in result.discarded]
+
+    # The Critic's most likely discard: it runs with no sources whenever the
+    # web has nothing to say about an idea, and a model handed no sources may
+    # still cite one. That costs the claim and never the verdict.
+    lines += _fabricated_lines(result.fabricated)
 
     if source_lines:
         lines += ["", "SOURCES", *source_lines]

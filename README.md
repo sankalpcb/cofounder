@@ -41,6 +41,11 @@ yet, and the cheap/strong split. Research and Competitor now read their pages
 on the cheap tier and interpret them on the strong one, and every run says
 what that saved.
 
+All six adversarial scenarios pass against live models. Getting there took
+four runs and five fixes, and not one of the first three failures was the
+failure mode under test — they were the system's own edges, which is the
+argument for running the suite rather than reasoning about it.
+
 ## Quickstart
 
 ```bash

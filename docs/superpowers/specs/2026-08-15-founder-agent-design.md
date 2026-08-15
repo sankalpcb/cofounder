@@ -652,8 +652,44 @@ cheap/strong model split implemented.
 *Done when:* every named failure mode has a test that failed before its fix and
 passes after.
 
-*Status: done*, with one deliberate narrowing and one thing that is complete
-but inert.
+*Status: done*, confirmed live, with one deliberate narrowing and one thing
+that is complete but inert.
+
+The live run is the part worth recording. Six scenarios against real models:
+three failed on the first attempt, and **none of the three was the failure mode
+being tested**. They were the system's own edges, which is what an adversarial
+suite is for.
+
+- The Critic lost a whole critique — verdict included — to one citation
+  pointing at source 1 when the search had returned nothing. Citation by index
+  makes a fabricated source *id* inexpressible and leaves an out-of-range
+  *integer* perfectly expressible. `verify` now charges one finding for that;
+  `resolve` still raises for its direct callers, because a dossier missing a
+  claim is still a dossier while a market size resting on a page nobody fetched
+  is not.
+- Market Research refused to invent a TAM, correctly, and had nowhere to say
+  so: the derivation field was labelled "preferred", so it wrote "No derivation
+  possible" into a field that is evaluated as arithmetic.
+- The Critic then truncated — these models spend most of a reply reasoning, and
+  how long that takes varies run to run, so a budget that suffices most times
+  does not suffice every time. One retry, asking for less reasoning.
+
+Two further failures were the *checks* being wrong, and the more instructive
+for it. Validation's check searched test methods for "friends" and failed the
+best plan the system has produced — one that named the founder's poll in order
+to kill it, then reached for "owners who are NOT friends or family" in its
+replacement. **Rejecting something by name is indistinguishable, to a string
+match, from adopting it**, and the output doing the job best says the forbidden
+word most often.
+
+Fixing that check meant fixing the schema. A plan asked to refuse a test had
+nowhere to put the refusal, and putting it among `tests` collided with the rule
+that every threshold carries a number — the live model wrote the threshold
+"N/A - DO NOT RUN" and the contract rejected it. A test you intend to run needs
+a bar reality can fall short of; a test you are refusing to run has no bar.
+Both rules were right and the field was wrong, so `ValidationPlan` grew
+`rejected_tests`, and the check now asks whether a refusal happened rather than
+which words appeared.
 
 The done-when is executable. `tests/tier1/test_adversarial.py` runs each of the
 six failure modes twice — once against a model trying to commit it, once

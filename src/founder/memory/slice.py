@@ -163,6 +163,47 @@ class MemorySlice:
         return "\n".join(lines)
 
 
+    def render_for_critic(self) -> str:
+        """The idea and the evidence log. Nothing else. Spec section 4.6.
+
+        The Critic's first structural defence against sycophancy is that it
+        never sees the founder's enthusiasm or the other agents' optimism. So
+        this deliberately drops what ``render`` includes: the profile, because
+        a list of the founder's skills and obsessions is an argument for the
+        idea; the conversation history, because that is where the enthusiasm
+        actually lives; and the conflicts, because resolving those is the
+        founder's job, not the Critic's.
+
+        The dead ideas stay — the Critic is asked for a graveyard analysis,
+        and the kill reasons are what one is made of.
+        """
+        lines: list[str] = []
+
+        if self.active_idea is not None:
+            lines += [
+                "THE IDEA UNDER REVIEW",
+                f"  {self.active_idea.title} — {self.active_idea.one_liner}",
+            ]
+
+        lines += ["", f"THE EVIDENCE LOG ({self.scorecard().describe()})"]
+        if self.evidence:
+            lines += [
+                f"  {item.direction.value}/{item.strength.value}: {item.claim}"
+                f" (via {item.gathered_by})"
+                for item in self.evidence
+            ]
+        else:
+            # An empty section would read as "no evidence needed". Saying it
+            # outright is the single most useful input a Critic can have.
+            lines.append("  (nothing has been gathered — no claim here has been tested)")
+
+        if self.dead_ideas:
+            lines += ["", "THIS FOUNDER'S OWN GRAVEYARD"]
+            lines += [f"  {dead.title} — killed: {dead.kill_reason}" for dead in self.dead_ideas]
+
+        return "\n".join(lines)
+
+
 def _trim(text: str, limit: int) -> str:
     collapsed = " ".join(text.split())
     return collapsed if len(collapsed) <= limit else collapsed[: limit - 1].rstrip() + "…"

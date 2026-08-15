@@ -1,26 +1,43 @@
-"""Persistence for founder memory.
+"""The storage surface, and one contract two implementations must both meet.
 
-Two implementations behind one protocol. ``PostgresStore`` is what runs;
-``InMemoryStore`` exists so specialists and the orchestrator are testable
-without a database — the boundary the spec draws in section 3, where
-specialists never query storage themselves.
+``PostgresStore`` is what runs. ``InMemoryStore`` exists so specialists and the
+orchestrator are testable without a database — the boundary the spec draws in
+section 3, where specialists never query storage themselves. The two are kept
+honest by one test suite that runs against both, so the fake cannot drift into
+being kinder than the real thing.
 
-M0 covers founders and sources only. Sources come first because they are what
-makes tier-3 groundedness mechanical: a cached body is the thing a citation's
-quote is checked against.
+Reads here are deliberately plain: they filter and order, they do not rank.
+Ranking lives in ``memory/retrieval.py`` so it is tuned in one place rather
+than seven, and so it can be tested without a database at all.
 """
 
 import uuid
-from collections.abc import Iterable
-from datetime import datetime, timezone
+from collections.abc import Iterable, Sequence
+from datetime import datetime
 from typing import Protocol
 
 from founder.agents.contracts import Source
-from founder.tools.search import content_hash
+from founder.memory.records import (
+    ConversationTurn,
+    Decision,
+    Direction,
+    EvidenceItem,
+    FactKind,
+    Idea,
+    IdeaStatus,
+    ProfileFact,
+    Role,
+    Signal,
+    SignalKind,
+    SignalStatus,
+    Strength,
+)
 
 
 class MemoryStore(Protocol):
-    """The storage surface M0 needs. Widened per store as M1 lands."""
+    """Every store founder memory has. Spec section 3."""
+
+    # -- founders and sources (M0) -----------------------------------------
 
     def ensure_founder(self, handle: str) -> uuid.UUID:
         """Return the founder with ``handle``, creating them if absent."""
@@ -34,82 +51,155 @@ class MemoryStore(Protocol):
         """Return cached text for the ids that exist, omitting those that do not."""
         ...
 
+    # -- profile facts ------------------------------------------------------
 
-class InMemoryStore:
-    """Non-persistent store used by tests and by any run without a database."""
+    def save_profile_fact(
+        self,
+        *,
+        founder_id: uuid.UUID,
+        kind: FactKind,
+        value: str,
+        confidence: float,
+        source: str,
+        observed_at: datetime | None = None,
+        stale_after: datetime | None = None,
+    ) -> ProfileFact:
+        """Append a fact. Never an update.
 
-    def __init__(self) -> None:
-        self._founders: dict[str, uuid.UUID] = {}
-        self._sources: dict[uuid.UUID, str] = {}
-        # Dedup is per tenant: two founders researching the same page each get
-        # their own citable source rather than sharing one row.
-        self._by_hash: dict[tuple[uuid.UUID, str], Source] = {}
+        Anti-rot rule 3: contradictions do not overwrite. Both rows survive,
+        retrieval prefers the newest, and the conflict is surfaced to the
+        founder rather than resolved behind their back.
+        """
+        ...
 
-    def ensure_founder(self, handle: str) -> uuid.UUID:
-        return self._founders.setdefault(handle, uuid.uuid4())
+    def profile_facts(
+        self,
+        founder_id: uuid.UUID,
+        *,
+        kinds: Sequence[FactKind] | None = None,
+        include_stale: bool = False,
+        now: datetime | None = None,
+    ) -> list[ProfileFact]:
+        """Facts for a founder, newest first, expired ones dropped by default."""
+        ...
 
-    def save_source(self, *, founder_id: uuid.UUID, url: str, title: str, body: str) -> Source:
-        key = (founder_id, content_hash(body))
-        existing = self._by_hash.get(key)
-        if existing is not None:
-            return existing
+    # -- ideas --------------------------------------------------------------
 
-        source = Source(id=uuid.uuid4(), url=url, fetched_at=datetime.now(timezone.utc))
-        self._by_hash[key] = source
-        self._sources[source.id] = body
-        return source
+    def save_idea(
+        self,
+        *,
+        founder_id: uuid.UUID,
+        title: str,
+        one_liner: str,
+        status: IdeaStatus = IdeaStatus.EXPLORING,
+    ) -> Idea:
+        """Record an idea. Titles are unique per founder, so this is idempotent."""
+        ...
 
-    def bodies(self, source_ids: Iterable[uuid.UUID]) -> dict[uuid.UUID, str]:
-        return {
-            source_id: self._sources[source_id]
-            for source_id in source_ids
-            if source_id in self._sources
-        }
+    def set_idea_status(
+        self, *, idea_id: uuid.UUID, status: IdeaStatus, kill_reason: str | None = None
+    ) -> Idea:
+        """Move an idea's status. Killing without a reason is refused."""
+        ...
+
+    def ideas(
+        self, founder_id: uuid.UUID, *, statuses: Sequence[IdeaStatus] | None = None
+    ) -> list[Idea]:
+        """Ideas for a founder, newest first."""
+        ...
+
+    def idea(self, idea_id: uuid.UUID) -> Idea | None:
+        ...
+
+    # -- evidence -----------------------------------------------------------
+
+    def save_evidence(
+        self,
+        *,
+        founder_id: uuid.UUID,
+        idea_id: uuid.UUID,
+        claim: str,
+        direction: Direction,
+        strength: Strength,
+        gathered_by: str,
+        source_id: uuid.UUID | None = None,
+    ) -> EvidenceItem:
+        ...
+
+    def evidence(self, idea_id: uuid.UUID) -> list[EvidenceItem]:
+        """Evidence for one idea, newest first."""
+        ...
+
+    # -- decisions ----------------------------------------------------------
+
+    def save_decision(
+        self,
+        *,
+        founder_id: uuid.UUID,
+        decision: str,
+        rationale: str,
+        idea_id: uuid.UUID | None = None,
+        revisit_after: datetime | None = None,
+    ) -> Decision:
+        ...
+
+    def decisions(
+        self, founder_id: uuid.UUID, *, due_before: datetime | None = None
+    ) -> list[Decision]:
+        """Decisions newest first; with ``due_before``, only those now expired."""
+        ...
+
+    # -- conversations ------------------------------------------------------
+
+    def append_turn(
+        self, *, founder_id: uuid.UUID, role: Role, body: str, agent: str | None = None
+    ) -> ConversationTurn:
+        ...
+
+    def turns(self, founder_id: uuid.UUID, *, limit: int = 20) -> list[ConversationTurn]:
+        """The most recent turns, newest first."""
+        ...
+
+    def search_turns(
+        self, founder_id: uuid.UUID, query: str, *, limit: int = 10
+    ) -> list[ConversationTurn]:
+        """Turns matching ``query``, best match first.
+
+        Lexical today. The semantic leg lands when an embedder exists; this
+        signature does not change when it does, because callers already treat
+        the result as "what recall found", not "what matched these words".
+        """
+        ...
+
+    # -- signals (written by Signal Scout at M4) ----------------------------
+
+    def save_signal(
+        self,
+        *,
+        founder_id: uuid.UUID,
+        kind: SignalKind,
+        summary: str,
+        content_hash: str,
+        fit_score: float,
+        status: SignalStatus = SignalStatus.DETECTED,
+        source_id: uuid.UUID | None = None,
+    ) -> Signal:
+        """Record a detected signal, returning the existing row on a dedup hit."""
+        ...
+
+    def signals(
+        self, founder_id: uuid.UUID, *, statuses: Sequence[SignalStatus] | None = None
+    ) -> list[Signal]:
+        ...
+
+    def mark_signal_surfaced(self, signal_id: uuid.UUID, *, at: datetime | None = None) -> Signal:
+        ...
 
 
-class PostgresStore:
-    """The real store. Schema lives in ``migrations/001_initial.sql``."""
+# Imported at the bottom so both implementations can import the records and
+# the protocol above without a cycle. Re-exported because every call site
+# reaches for a store, not for a storage backend.
+from founder.memory.inmemory import InMemoryStore  # noqa: E402
+from founder.memory.postgres import PostgresStore  # noqa: E402
 
-    def __init__(self, database_url: str) -> None:
-        self._url = database_url
-
-    def _connect(self):
-        import psycopg
-
-        return psycopg.connect(self._url)
-
-    def ensure_founder(self, handle: str) -> uuid.UUID:
-        with self._connect() as conn, conn.cursor() as cur:
-            # DO UPDATE rather than DO NOTHING: DO NOTHING returns no row on
-            # conflict, which would make an existing founder look absent.
-            cur.execute(
-                """
-                INSERT INTO founders (id, handle) VALUES (%s, %s)
-                ON CONFLICT (handle) DO UPDATE SET handle = EXCLUDED.handle
-                RETURNING id
-                """,
-                (uuid.uuid4(), handle),
-            )
-            return cur.fetchone()[0]
-
-    def save_source(self, *, founder_id: uuid.UUID, url: str, title: str, body: str) -> Source:
-        with self._connect() as conn, conn.cursor() as cur:
-            cur.execute(
-                """
-                INSERT INTO sources (id, founder_id, url, title, body, content_hash)
-                VALUES (%s, %s, %s, %s, %s, %s)
-                ON CONFLICT (founder_id, content_hash) DO UPDATE SET url = sources.url
-                RETURNING id, url, fetched_at
-                """,
-                (uuid.uuid4(), founder_id, url, title, body, content_hash(body)),
-            )
-            row = cur.fetchone()
-            return Source(id=row[0], url=row[1], fetched_at=row[2])
-
-    def bodies(self, source_ids: Iterable[uuid.UUID]) -> dict[uuid.UUID, str]:
-        ids = list(source_ids)
-        if not ids:
-            return {}
-        with self._connect() as conn, conn.cursor() as cur:
-            cur.execute("SELECT id, body FROM sources WHERE id = ANY(%s)", (ids,))
-            return {row[0]: row[1] for row in cur.fetchall()}
+__all__ = ["InMemoryStore", "MemoryStore", "PostgresStore"]

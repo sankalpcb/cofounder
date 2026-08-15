@@ -1,47 +1,15 @@
-"""One contract, both implementations.
+"""The sources store contract. Fixtures live in ``conftest.py``.
 
-The in-memory store exists so specialists are testable without a database. That
-only holds if it behaves identically to Postgres, so every test here runs
-against both. The Postgres parameter skips when no database is reachable.
+Sources come first among the stores because they are what makes tier-3
+groundedness mechanical: a cached body is the thing a citation's quote is
+checked against.
 """
 
-import os
 import uuid
 
-import pytest
-
-from founder.memory.store import InMemoryStore, MemoryStore, PostgresStore
+from founder.memory.store import MemoryStore
 
 BODY = "Dental clinics in the US spend roughly $1,200 per year on practice software."
-
-
-def postgres_store() -> MemoryStore:
-    url = os.environ.get("DATABASE_URL")
-    if not url:
-        pytest.skip("DATABASE_URL not set")
-    try:
-        store = PostgresStore(url)
-        store.ensure_founder("connectivity-check")
-    except Exception as exc:  # pragma: no cover - depends on local environment
-        pytest.skip(f"postgres unavailable: {exc}")
-    return store
-
-
-@pytest.fixture(
-    params=[
-        pytest.param(InMemoryStore, marks=pytest.mark.tier1, id="in_memory"),
-        pytest.param(postgres_store, marks=pytest.mark.db, id="postgres"),
-    ]
-)
-def store(request) -> MemoryStore:
-    return request.param()
-
-
-@pytest.fixture
-def founder(store: MemoryStore) -> uuid.UUID:
-    # A distinct handle per test keeps the shared Postgres instance from
-    # leaking state between runs.
-    return store.ensure_founder(f"test-{uuid.uuid4()}")
 
 
 def test_a_saved_source_comes_back_with_an_id_and_its_url(store: MemoryStore, founder: uuid.UUID):

@@ -33,7 +33,8 @@ an `Embedder` seam in `models/embeddings.py`. The `vector(1536)` columns stay
 null rather than being filled by a model nobody chose — the dimension is
 semi-permanent, and a wrong choice costs a re-embed of everything ever stored.
 
-Next is M2 — the six remaining specialists, and orchestrator routing.
+M2 has landed: all six interactive specialists, and `founder run` takes an idea
+from research through to a critique that can come back `kill`.
 
 ## Quickstart
 
@@ -46,10 +47,29 @@ uv run founder migrate        # applies anything the container's volume missed
 uv run founder onboard        # the interview: five questions, then follow-ups
 uv run founder profile        # what the system knows, and where it learned it
 
+uv run founder ideate         # ideas grounded in your edge, or questions if it can't
 uv run founder idea add "Claim denial autopilot" --one-liner "Chase denied dental claims"
-uv run founder research "dental claim denial software" --idea "Claim denial autopilot"
+uv run founder run "Claim denial autopilot" --one-liner "Chase denied dental claims"
 uv run founder idea kill "Claim denial autopilot" --reason "Overjet already ships it"
 ```
+
+`founder run` is the whole loop: it researches the idea, files what survives
+verification as evidence, and then hands that evidence to the Critic. The
+specialists are also available one at a time.
+
+| Command | Does | Failure mode it fights |
+|---|---|---|
+| `ideate` | Proposes ideas, each citing a profile fact and a page showing real pain | Generic slop |
+| `research <topic>` | A cited dossier: size, incumbents, why now, risks | Hallucinated numbers |
+| `compete <idea>` | Who exists, what they charge, who died trying | "No competitors found" |
+| `validate <idea>` | Tests that can fail, with kill criteria written first | Tests designed to pass |
+| `plan <idea>` | MVP scope with exclusions, pricing, dated actions | Advice-shaped output |
+| `critique <idea>` | Argues the idea is bad, and may say `kill` | Sycophancy |
+| `run <idea>` | Research, then critique of what the research found | — |
+
+Nothing here kills an idea on your behalf. A `kill` verdict is recorded as a
+decision and printed with the command to act on it; retiring the idea stays
+yours, because the kill reason outlives the run that produced it.
 
 `migrate` is a command rather than a container detail because compose applies
 migrations only to an empty volume — a database created before a migration was

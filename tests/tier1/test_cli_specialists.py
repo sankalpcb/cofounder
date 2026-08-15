@@ -1,0 +1,414 @@
+import uuid
+from datetime import date, datetime, timezone
+
+import pytest
+from typer.testing import CliRunner
+
+from founder.agents.competitor import CompetitorResult
+from founder.agents.contracts import (
+    Citation,
+    Competitor,
+    CompetitorMap,
+    Critique,
+    ExecutionPlan,
+    Finding,
+    FoundersEdge,
+    IdeaProposal,
+    IdeaProposals,
+    MarketSize,
+    MvpScope,
+    NextAction,
+    ResearchDossier,
+    Source,
+    ValidationPlan,
+    ValidationTest,
+    Verdict,
+)
+from founder.agents.critic import CritiqueResult
+from founder.agents.evidence import EvidenceScore
+from founder.agents.execution import ExecutionResult
+from founder.agents.ideation import IdeationResult
+from founder.agents.research import ResearchResult
+from founder.agents.validation import ValidationResult
+from founder.config import Settings
+from founder.memory.store import InMemoryStore
+from founder.orchestrator import cli
+
+pytestmark = pytest.mark.tier1
+
+runner = CliRunner()
+
+
+def a_source() -> Source:
+    return Source(id=uuid.uuid4(), url="https://example.com/a", fetched_at=datetime.now(timezone.utc))
+
+
+@pytest.fixture
+def wire(monkeypatch):
+    """Replace the real wiring so the CLI runs with no network or database."""
+
+    def _wire(store: InMemoryStore | None = None) -> InMemoryStore:
+        store = store or InMemoryStore()
+        monkeypatch.setattr(cli, "build_store", lambda settings: store)
+        monkeypatch.setattr(cli, "build_model", lambda settings: object())
+        monkeypatch.setattr(cli, "build_search", lambda settings: object())
+        monkeypatch.setattr(cli, "build_parts", lambda settings: (store, object(), object()))
+        monkeypatch.setattr(
+            cli,
+            "load_settings",
+            lambda env: Settings(
+                database_url="postgresql:///x", tavily_api_key="k", meta_api_key="m"
+            ),
+        )
+        return store
+
+    return _wire
+
+
+def stub(monkeypatch, name: str, result):
+    """Point a CLI-constructed agent class at a fixed result."""
+
+    class Stub:
+        def __init__(self, **kwargs):
+            pass
+
+        def __getattr__(self, _):
+            return lambda **kwargs: result
+
+    monkeypatch.setattr(cli, name, Stub)
+
+
+def an_idea(store: InMemoryStore, founder_id: uuid.UUID, title: str = "ClinicBook"):
+    return store.save_idea(
+        founder_id=founder_id, title=title, one_liner="booking software for dental clinics"
+    )
+
+
+# -- ideate -----------------------------------------------------------------
+
+
+def a_proposal_result() -> IdeationResult:
+    source = a_source()
+    return IdeationResult(
+        report=IdeaProposals(
+            findings=[],
+            sources=[source],
+            confidence=0.6,
+            proposals=[
+                IdeaProposal(
+                    title="Recall autopilot",
+                    one_liner="automated recall scheduling",
+                    pain_evidence=Citation(source_id=source.id, quote="no-shows cost thousands"),
+                    why_this_founder=FoundersEdge(
+                        fact_id=uuid.uuid4(),
+                        fact_value="shipped payments for 200 dental clinics",
+                        why="you already sell into these practices",
+                    ),
+                    why_now="practices are cutting front-desk headcount",
+                    first_customer="the practice managers from the payments rollout",
+                )
+            ],
+        )
+    )
+
+
+def test_ideate_prints_the_proposal_with_the_fact_it_rests_on(wire, monkeypatch):
+    wire()
+    stub(monkeypatch, "Ideation", a_proposal_result())
+
+    result = runner.invoke(cli.app, ["ideate"])
+
+    assert result.exit_code == 0
+    assert "Recall autopilot" in result.stdout
+    assert "shipped payments for 200 dental clinics" in result.stdout
+
+
+def test_ideate_prints_questions_when_there_is_nothing_to_ground_an_idea_in(wire, monkeypatch):
+    wire()
+    stub(
+        monkeypatch,
+        "Ideation",
+        IdeationResult(
+            report=IdeaProposals(
+                findings=[],
+                sources=[],
+                confidence=0.0,
+                questions=["What have you actually built or shipped?"],
+            )
+        ),
+    )
+
+    result = runner.invoke(cli.app, ["ideate"])
+
+    assert result.exit_code == 0
+    assert "BEFORE I CAN PROPOSE ANYTHING SPECIFIC" in result.stdout
+    assert "What have you actually built" in result.stdout
+
+
+# -- commands that need an existing idea ------------------------------------
+
+
+@pytest.mark.parametrize("command", ["compete", "validate", "plan", "critique"])
+def test_a_command_naming_an_unknown_idea_says_how_to_list_them(wire, command):
+    wire()
+
+    result = runner.invoke(cli.app, [command, "Nonexistent"])
+
+    assert result.exit_code == 1
+    assert "founder idea list" in result.stdout
+    assert "Traceback" not in result.stdout
+
+
+def test_an_idea_is_matched_case_insensitively(wire, monkeypatch):
+    # A founder typing their own idea's name back is not taking dictation.
+    store = wire()
+    an_idea(store, store.ensure_founder("me"))
+    stub(monkeypatch, "Execution", an_execution_result())
+
+    result = runner.invoke(cli.app, ["plan", "clinicbook"])
+
+    assert result.exit_code == 0
+
+
+# -- compete ----------------------------------------------------------------
+
+
+def a_competitor_result(*, under_searched: bool = False) -> CompetitorResult:
+    source = a_source()
+    competitors = (
+        []
+        if under_searched
+        else [
+            Competitor(
+                name="Dentrix",
+                what_they_do="practice management suite",
+                pricing="$400/month",
+                citation=Citation(source_id=source.id, quote="Dentrix charges $400"),
+            )
+        ]
+    )
+    return CompetitorResult(
+        map=CompetitorMap(
+            findings=[],
+            sources=[source],
+            confidence=0.6,
+            competitors=competitors,
+            moat_assessment="nothing obvious",
+        )
+    )
+
+
+def test_compete_prints_the_map(wire, monkeypatch):
+    store = wire()
+    an_idea(store, store.ensure_founder("me"))
+    stub(monkeypatch, "CompetitorAgent", a_competitor_result())
+
+    result = runner.invoke(cli.app, ["compete", "ClinicBook"])
+
+    assert result.exit_code == 0
+    assert "Dentrix" in result.stdout
+
+
+def test_an_under_searched_map_says_so_before_anything_else(wire, monkeypatch):
+    # Reporting an open field is the most expensive wrong conclusion here.
+    store = wire()
+    an_idea(store, store.ensure_founder("me"))
+    stub(monkeypatch, "CompetitorAgent", a_competitor_result(under_searched=True))
+
+    result = runner.invoke(cli.app, ["compete", "ClinicBook"])
+
+    assert "UNDER-SEARCHED" in result.stdout
+    assert "--broaden" in result.stdout
+
+
+# -- validate ---------------------------------------------------------------
+
+
+def a_validation_result() -> ValidationResult:
+    return ValidationResult(
+        plan=ValidationPlan(
+            findings=[],
+            sources=[],
+            confidence=0.6,
+            riskiest_assumption="clinics will switch without a mandate",
+            tests=[
+                ValidationTest(
+                    assumption="clinics will pay up front",
+                    method="call 10 practice managers",
+                    threshold="at least 3 of 10 pay a deposit",
+                )
+            ],
+            interview_script=["What did you do last time booking failed?"],
+            kill_criteria="fewer than 3 of 10 agree to a paid pilot",
+        ),
+        score=EvidenceScore.over([]),
+    )
+
+
+def test_validate_prints_the_kill_criteria(wire, monkeypatch):
+    store = wire()
+    an_idea(store, store.ensure_founder("me"))
+    stub(monkeypatch, "Validation", a_validation_result())
+
+    result = runner.invoke(cli.app, ["validate", "ClinicBook"])
+
+    assert result.exit_code == 0
+    assert "fewer than 3 of 10 agree to a paid pilot" in result.stdout
+
+
+def test_validate_records_the_kill_criteria_before_any_test_runs(wire, monkeypatch):
+    # Spec section 4.4: the bar is stored at plan time so it is set by a
+    # founder not yet invested in the result.
+    store = wire()
+    founder = store.ensure_founder("me")
+    an_idea(store, founder)
+    stub(monkeypatch, "Validation", a_validation_result())
+
+    runner.invoke(cli.app, ["validate", "ClinicBook"])
+
+    decisions = store.decisions(founder)
+    assert any("fewer than 3 of 10" in decision.decision for decision in decisions)
+
+
+# -- critique ---------------------------------------------------------------
+
+
+def a_critique_result(verdict: Verdict = Verdict.KILL) -> CritiqueResult:
+    return CritiqueResult(
+        critique=Critique(
+            findings=[],
+            sources=[],
+            confidence=0.7,
+            fatal_flaws=["clinics do not switch without a mandate"],
+            graveyard_analysis="Betterdoc died here",
+            verdict=verdict,
+            what_would_change_my_mind="three clinics paying a deposit",
+        ),
+        score=EvidenceScore.over([]),
+    )
+
+
+def test_critique_prints_the_verdict_and_what_would_change_it(wire, monkeypatch):
+    store = wire()
+    an_idea(store, store.ensure_founder("me"))
+    stub(monkeypatch, "Critic", a_critique_result())
+
+    result = runner.invoke(cli.app, ["critique", "ClinicBook"])
+
+    assert result.exit_code == 0
+    assert "VERDICT: KILL" in result.stdout
+    assert "three clinics paying a deposit" in result.stdout
+
+
+def test_a_kill_offers_the_command_but_does_not_run_it(wire, monkeypatch):
+    # Retiring the idea is the founder's call, and the kill reason outlives
+    # the run, so they write it.
+    store = wire()
+    founder = store.ensure_founder("me")
+    idea = an_idea(store, founder)
+    stub(monkeypatch, "Critic", a_critique_result(Verdict.KILL))
+
+    result = runner.invoke(cli.app, ["critique", "ClinicBook"])
+
+    assert "founder idea kill" in result.stdout
+    from founder.memory.records import IdeaStatus
+
+    assert store.idea(idea.id).status is not IdeaStatus.KILLED
+
+
+def test_a_proceed_verdict_offers_no_kill_command(wire, monkeypatch):
+    store = wire()
+    an_idea(store, store.ensure_founder("me"))
+    stub(monkeypatch, "Critic", a_critique_result(Verdict.PROCEED))
+
+    result = runner.invoke(cli.app, ["critique", "ClinicBook"])
+
+    assert "founder idea kill" not in result.stdout
+
+
+# -- plan -------------------------------------------------------------------
+
+
+def an_execution_result() -> ExecutionResult:
+    return ExecutionResult(
+        plan=ExecutionPlan(
+            findings=[],
+            sources=[],
+            confidence=0.6,
+            mvp_scope=MvpScope(included=["booking page"], excluded=["payments"]),
+            pricing_hypothesis="$99/month per practice",
+            first_10_channel="the payments rollout contacts",
+            next_actions=[
+                NextAction(
+                    action="Email the 12 practice managers",
+                    owner="founder",
+                    due=date(2026, 8, 30),
+                    done_when="12 emails sent",
+                )
+            ],
+        )
+    )
+
+
+def test_plan_prints_the_exclusions_and_the_dated_actions(wire, monkeypatch):
+    store = wire()
+    an_idea(store, store.ensure_founder("me"))
+    stub(monkeypatch, "Execution", an_execution_result())
+
+    result = runner.invoke(cli.app, ["plan", "ClinicBook"])
+
+    assert result.exit_code == 0
+    assert "deliberately out" in result.stdout
+    assert "2026-08-30" in result.stdout
+
+
+# -- run: the milestone's done-when -----------------------------------------
+
+
+def test_run_prints_the_dossier_and_then_the_critique(wire, monkeypatch):
+    store = wire()
+    source = a_source()
+
+    class StubPipeline:
+        def __init__(self, **kwargs):
+            pass
+
+        def run(self, **kwargs):
+            from founder.orchestrator.pipeline import IdeaRunResult
+            from founder.memory.slice import MemorySlice
+
+            founder = store.ensure_founder("me")
+            return IdeaRunResult(
+                idea=an_idea(store, founder),
+                research=ResearchResult(
+                    dossier=ResearchDossier(
+                        findings=[
+                            Finding(
+                                claim="clinics spend about $1,200 a year",
+                                citations=[Citation(source_id=source.id, quote="q")],
+                            )
+                        ],
+                        sources=[source],
+                        confidence=0.6,
+                        market_size=MarketSize(low=1e8, high=4e8, uncertainty="no data"),
+                        incumbents=["Dentrix"],
+                        why_now="cloud migration",
+                        risks=["lock-in"],
+                    )
+                ),
+                critique=a_critique_result(Verdict.KILL),
+                memory_before=MemorySlice(),
+                memory_at_critique=MemorySlice(),
+                evidence_written=1,
+            )
+
+    monkeypatch.setattr(cli, "IdeaRun", StubPipeline)
+    monkeypatch.setattr(cli, "MarketResearch", lambda **kwargs: object())
+    monkeypatch.setattr(cli, "Critic", lambda **kwargs: object())
+
+    result = runner.invoke(cli.app, ["run", "ClinicBook", "--one-liner", "booking software"])
+
+    assert result.exit_code == 0
+    assert "clinics spend about $1,200 a year" in result.stdout
+    assert "VERDICT: KILL" in result.stdout
+    assert "1 findings filed as evidence" in result.stdout

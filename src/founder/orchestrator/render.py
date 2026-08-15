@@ -9,9 +9,14 @@ says so.
 import uuid
 from collections.abc import Sequence
 
-from founder.agents.contracts import MarketSize, ResearchDossier
+from founder.agents.competitor import CompetitorResult
+from founder.agents.contracts import MarketSize, ResearchDossier, SpecialistReport, Verdict
+from founder.agents.critic import CritiqueResult
+from founder.agents.execution import ExecutionResult
+from founder.agents.ideation import IdeationResult
 from founder.agents.onboarding import OnboardingResult
 from founder.agents.research import ResearchResult
+from founder.agents.validation import ValidationResult
 from founder.memory.records import Idea, IdeaStatus, ProfileFact
 
 
@@ -82,6 +87,200 @@ def render_dossier(result: ResearchResult) -> str:
     lines += [f"  [{numbers[source.id]}] {source.url}" for source in dossier.sources]
     lines += ["", f"confidence: {dossier.confidence:.0%}"]
 
+    return "\n".join(lines)
+
+
+def _numbered_sources(report: SpecialistReport) -> tuple[dict[uuid.UUID, int], list[str]]:
+    """Source numbers, and the lines that spell them out.
+
+    Every report that carries citations prints them the same way. Doing this
+    once means a new specialist cannot accidentally ship a report whose claims
+    are unattributed on screen even though they are attributed in the data.
+    """
+    numbers = {source.id: index for index, source in enumerate(report.sources, start=1)}
+    lines = [f"  [{numbers[source.id]}] {source.url}" for source in report.sources]
+    return numbers, lines
+
+
+def _refs(numbers: dict[uuid.UUID, int], citations) -> str:
+    """One reference per source, however many passages were quoted from it."""
+    cited = dict.fromkeys(numbers[citation.source_id] for citation in citations)
+    return " ".join(f"[{number}]" for number in cited)
+
+
+def render_proposals(result: IdeationResult) -> str:
+    """Ideas, each with the founder fact and the pain it rests on.
+
+    Both pointers are printed. A proposal is only non-generic if a reader can
+    see *which* thing about this founder it plays to, and an unprinted pointer
+    is one nobody ever checks.
+    """
+    report = result.report
+    numbers, source_lines = _numbered_sources(report)
+    lines: list[str] = []
+
+    if report.proposals:
+        lines.append("PROPOSALS")
+        for proposal in report.proposals:
+            lines += [
+                f"  • {proposal.title} — {proposal.one_liner}",
+                f"      why you: {proposal.why_this_founder.why}",
+                f"        based on: {proposal.why_this_founder.fact_value}",
+                f"      pain: \"{proposal.pain_evidence.quote}\" "
+                f"{_refs(numbers, [proposal.pain_evidence])}",
+                f"      why now: {proposal.why_now}",
+                f"      first customer: {proposal.first_customer}",
+            ]
+
+    if report.questions:
+        # Not an error state. Asking is what this agent does instead of
+        # inventing, and it should read as a deliberate answer.
+        lines += ["", "BEFORE I CAN PROPOSE ANYTHING SPECIFIC"]
+        lines += [f"  ? {question}" for question in report.questions]
+
+    if result.discarded:
+        lines += ["", f"DISCARDED ({len(result.discarded)} whose pain evidence was not in its source)"]
+        lines += [f"  ✗ {proposal.title}" for proposal in result.discarded]
+
+    if source_lines:
+        lines += ["", "SOURCES", *source_lines]
+    return "\n".join(lines)
+
+
+def render_competitor_map(result: CompetitorResult) -> str:
+    competitors = result.map
+    numbers, source_lines = _numbered_sources(competitors)
+    lines: list[str] = []
+
+    if result.under_searched:
+        # The loudest thing on screen, because the alternative reading — an
+        # open field — is the most expensive wrong conclusion here.
+        lines += [
+            "UNDER-SEARCHED — no live competitors and no graveyard.",
+            "  That is almost never a real finding. Re-run with --broaden before believing it.",
+            "",
+        ]
+
+    lines.append("COMPETITORS")
+    lines += [
+        f"  • {c.name} — {c.what_they_do}"
+        f"{f' ({c.pricing})' if c.pricing else ' (pricing not published)'}"
+        f" {_refs(numbers, [c.citation])}"
+        for c in competitors.competitors
+    ] or ["  (none found alive)"]
+
+    lines += ["", "GRAVEYARD"]
+    lines += [
+        f"  † {entry.name} — {entry.fate} {_refs(numbers, [entry.citation])}"
+        for entry in competitors.graveyard
+    ] or ["  (none found)"]
+
+    lines += ["", "PRICING BANDS"]
+    lines += [f"  • {band}" for band in competitors.pricing_bands] or ["  (none identified)"]
+
+    lines += ["", "POSITIONING GAPS"]
+    lines += [f"  • {gap}" for gap in competitors.positioning_gaps] or ["  (none identified)"]
+
+    lines += ["", "MOAT", f"  {competitors.moat_assessment}"]
+
+    if result.dropped_entries:
+        lines += [
+            "",
+            f"DROPPED ({len(result.dropped_entries)} unsupported by their sources)",
+            *[f"  ✗ {name}" for name in result.dropped_entries],
+        ]
+
+    lines += ["", "SOURCES", *source_lines]
+    lines += ["", f"confidence: {competitors.confidence:.0%}"]
+    return "\n".join(lines)
+
+
+def render_validation(result: ValidationResult) -> str:
+    plan = result.plan
+    lines = [
+        f"RISKIEST ASSUMPTION\n  {plan.riskiest_assumption}",
+        "",
+        f"WHERE THE EVIDENCE STANDS\n  {result.score.describe()}",
+        "",
+        "TESTS",
+    ]
+    for test in plan.tests:
+        lines += [
+            f"  • {test.assumption}",
+            f"      how: {test.method}",
+            f"      passes if: {test.threshold}",
+        ]
+
+    lines += ["", "INTERVIEW SCRIPT"]
+    lines += [f"  {index}. {question}" for index, question in enumerate(plan.interview_script, 1)]
+
+    # Last and alone, because it is the line the founder will want to argue
+    # with later, and it was written before they had a reason to.
+    lines += ["", "KILL CRITERIA (set now, before any of this runs)", f"  {plan.kill_criteria}"]
+    return "\n".join(lines)
+
+
+def render_execution(result: ExecutionResult) -> str:
+    plan = result.plan
+    lines = ["MVP SCOPE", "  in:"]
+    lines += [f"    • {item}" for item in plan.mvp_scope.included]
+    lines += ["  deliberately out:"]
+    lines += [f"    ✗ {item}" for item in plan.mvp_scope.excluded]
+
+    lines += ["", "PRICING HYPOTHESIS", f"  {plan.pricing_hypothesis}"]
+    lines += ["", "FIRST 10 CUSTOMERS", f"  {plan.first_10_channel}"]
+
+    lines += ["", "NEXT ACTIONS"]
+    for action in plan.next_actions:
+        lines += [
+            f"  • {action.action}",
+            f"      {action.owner}, by {action.due:%Y-%m-%d} — done when: {action.done_when}",
+        ]
+    return "\n".join(lines)
+
+
+#: A verdict is the one line a founder will read first, so it is not buried.
+_VERDICT_BANNER = {
+    Verdict.PROCEED: "VERDICT: PROCEED",
+    Verdict.PIVOT: "VERDICT: PIVOT",
+    Verdict.KILL: "VERDICT: KILL",
+}
+
+
+def render_critique(result: CritiqueResult) -> str:
+    critique = result.critique
+    numbers, source_lines = _numbered_sources(critique)
+
+    lines = [_VERDICT_BANNER[critique.verdict], "", f"EVIDENCE WEIGHED\n  {result.score.describe()}"]
+
+    if result.verdict_outruns_evidence:
+        # The sycophancy tell, printed. Reported rather than corrected: see
+        # CritiqueResult.verdict_outruns_evidence.
+        lines += [
+            "  ⚠ this proceed is not backed by any proof-strength evidence.",
+        ]
+
+    lines += ["", "FATAL FLAWS"]
+    lines += [f"  • {flaw}" for flaw in critique.fatal_flaws]
+
+    lines += ["", "GRAVEYARD", f"  {critique.graveyard_analysis}"]
+
+    if critique.findings:
+        lines += ["", "DISCONFIRMING EVIDENCE FOUND"]
+        lines += [
+            f"  • {finding.claim} {_refs(numbers, finding.citations)}"
+            for finding in critique.findings
+        ]
+
+    lines += ["", "WHAT WOULD CHANGE MY MIND", f"  {critique.what_would_change_my_mind}"]
+
+    if result.discarded:
+        lines += ["", f"DISCARDED ({len(result.discarded)} unsupported by their sources)"]
+        lines += [f"  ✗ {finding.claim}" for finding in result.discarded]
+
+    if source_lines:
+        lines += ["", "SOURCES", *source_lines]
+    lines += ["", f"confidence: {critique.confidence:.0%}"]
     return "\n".join(lines)
 
 

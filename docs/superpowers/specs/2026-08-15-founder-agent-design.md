@@ -368,6 +368,16 @@ system that never says "kill" is worse than none. Three structural defences:
    log.
 2. It runs on a **different provider** than the orchestrator, so correlated
    blind spots do not compound.
+
+   > **Current state (M2).** Half built, and the half that is missing is the
+   > important one. `Lane.CONTRARIAN` in `models/registry.py` is the seam: the
+   > Critic asks for a lane rather than naming a vendor, and gets a model the
+   > orchestrator is not using. But only one provider is configured, so both
+   > lanes are served by Meta and the blind spots are still correlated. A
+   > different *model* is strictly better than the same one and strictly worse
+   > than a different provider. Pointing `_CONTRARIAN` at a second vendor is
+   > the whole change; `test_the_contrarian_lane_records_which_provider_serves_it`
+   > fails when that happens, which is the signal this is finally satisfied.
 3. `what_would_change_my_mind` is required, forcing a falsifiable position
    rather than hedging.
 
@@ -535,6 +545,30 @@ typed; orchestrator routing and synthesis.
 *Done when:* idea → research → critique runs end to end and the Critic can
 return `kill`.
 
+*Status: done*, with two deliberate narrowings recorded below.
+
+The done-when is an executable test — `tests/tier1/test_pipeline.py` runs an
+idea through research and into a critique, and asserts the Critic was handed
+the evidence the research had just written. That ordering is the milestone: a
+Critic assembled before the evidence was filed reviews an empty log every time
+and has nothing to be right or wrong about.
+
+Two narrowings, both taken knowingly:
+
+- **Tools.** All five new specialists run on the existing web-search seam
+  rather than the forum, job-board, company-data, pricing-scrape and
+  review-mining tools section 4 lists. "Shallow but typed" is what this
+  milestone asked for, and section 8 names the tool layer as the likeliest
+  source of schedule slip. Each specialist shapes its own query instead —
+  the Critic searches for postmortems, Competitor searches for pricing and
+  for the dead. Real tools slot in behind the same `Search` protocol.
+- **No graph runtime.** The stack table names LangGraph for durable
+  checkpointing across long research runs. `orchestrator/pipeline.py` is
+  three sequential steps over an already-durable store, so a graph library
+  would add a dependency to every test and buy nothing yet. The moment that
+  changes is the real tool layer at M3 or the scheduler at M4, and the change
+  is confined to that one module.
+
 **M3 — Evals deep and hardening.** Full adversarial suite, judge calibration,
 cheap/strong model split implemented.
 
@@ -586,6 +620,22 @@ and later specialists slot into proven infrastructure.
    criteria so agents classify consistently, and `EvidenceScore` needs a defined
    aggregation over `direction` x `strength` — a weighted tally, not a single
    opaque number, so the founder can see what drives a verdict. Draft during M2.
+
+   *M2 answer:* both live in `agents/evidence.py`. `STRENGTH_RUBRIC` is written
+   into every schema that offers the three choices to a model, for the same
+   reason the fact kinds needed a glossary. The aggregation weights 1/3/9 —
+   wide gaps, because near-equal weights let volume masquerade as quality, and
+   volume is the cheap thing to accumulate.
+
+   The rubric forced one thing the original note did not anticipate: **weight
+   alone cannot express "no pile of anecdotes adds up to a proof."** With any
+   finite weight, enough anecdotes eventually outweigh a proof, and a founder
+   with twenty enthusiastic conversations and zero sales would read as
+   validated. So the score has two axes that must be consulted together —
+   weight, and `has_proof`. The Critic's `proceed` verdict is checked against
+   the second, and a `proceed` on nothing of proof strength is flagged rather
+   than rewritten: silently overriding the model would make the Critic
+   unfalsifiable in the other direction, which is the same disease.
 4. **Cheap-tier model selection.** Which specific model per provider fills the
    cheap tier is a benchmark question, deferred to M3.
 

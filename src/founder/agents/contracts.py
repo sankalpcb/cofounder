@@ -6,8 +6,9 @@ cannot cite, and cannot report a market size it cannot either derive from
 sourced inputs or bound with a stated-uncertainty range.
 """
 
+import re
 import uuid
-from datetime import datetime
+from datetime import date, datetime
 from enum import Enum
 from typing import Self
 
@@ -134,6 +135,16 @@ class SpecialistReport(BaseModel):
     confidence: float = Field(ge=0.0, le=1.0)
     open_questions: list[str] = Field(default_factory=list)
 
+    def _cited(self) -> list[Citation]:
+        """Every citation this report makes.
+
+        A report type that cites from somewhere other than ``findings`` — as
+        Ideation does, from each proposal's pain evidence — extends this, and
+        the resolve check below then covers it without being restated. A
+        second copy of that check is a second chance to write it wrongly.
+        """
+        return [citation for finding in self.findings for citation in finding.citations]
+
     @model_validator(mode="after")
     def _citations_resolve_within_the_report(self) -> Self:
         """Reject citations pointing at sources the report does not carry.
@@ -144,10 +155,7 @@ class SpecialistReport(BaseModel):
         """
         known = {source.id for source in self.sources}
         dangling = {
-            citation.source_id
-            for finding in self.findings
-            for citation in finding.citations
-            if citation.source_id not in known
+            citation.source_id for citation in self._cited() if citation.source_id not in known
         }
         if dangling:
             ids = ", ".join(sorted(str(i) for i in dangling))
@@ -162,3 +170,213 @@ class ResearchDossier(SpecialistReport):
     incumbents: list[str]
     why_now: str = Field(min_length=1)
     risks: list[str]
+
+
+class FoundersEdge(BaseModel):
+    """The profile fact an idea plays to, and how it plays to it.
+
+    ``fact_id`` points at a real row in ``profile_facts``. That is what spec
+    section 4.1 means by an idea being grounded in this founder: not a
+    sentence asserting fit, but a pointer to the specific thing they told the
+    system, which they can read back and disagree with.
+    """
+
+    fact_id: uuid.UUID
+    #: The fact as stored, carried so a reader need not go and look it up.
+    fact_value: str = Field(min_length=1)
+    why: str = Field(min_length=1)
+
+
+class IdeaProposal(BaseModel):
+    """One proposed idea. See spec section 4.1."""
+
+    title: str = Field(min_length=1)
+    one_liner: str = Field(min_length=1)
+    #: Real observed pain, cited to a page. Not the agent's impression of pain.
+    pain_evidence: Citation
+    why_this_founder: FoundersEdge
+    why_now: str = Field(min_length=1)
+    first_customer: str = Field(min_length=1)
+
+
+class IdeaProposals(SpecialistReport):
+    """Ideation's output. See spec section 4.1.
+
+    The failure mode is generic slop, and the type is what fights it: a
+    proposal carries a ``pain_evidence`` citation into the source cache and a
+    ``why_this_founder`` pointer into the profile. A proposal that cannot
+    populate both cannot be constructed, so it never reaches the founder — the
+    agent cannot invent ideas from nothing, because the type will not permit
+    it.
+
+    ``questions`` is the honest alternative to inventing. An agent with too
+    little to work with asks rather than guesses, and a run that returns
+    questions and no proposals has succeeded at the thing that matters.
+    """
+
+    proposals: list[IdeaProposal] = Field(default_factory=list)
+    questions: list[str] = Field(default_factory=list)
+
+    def _cited(self) -> list[Citation]:
+        return super()._cited() + [proposal.pain_evidence for proposal in self.proposals]
+
+    @model_validator(mode="after")
+    def _says_something(self) -> Self:
+        """A report with no proposals and no questions is silence dressed up."""
+        if not self.proposals and not self.questions:
+            raise ValueError(
+                "ideation must return proposals, or the questions it needs answered first"
+            )
+        return self
+
+
+class Verdict(str, Enum):
+    """What the Critic concluded. ``kill`` is the one that has to be reachable."""
+
+    PROCEED = "proceed"
+    PIVOT = "pivot"
+    KILL = "kill"
+
+
+class Competitor(BaseModel):
+    """One company already in the space, and where the claim comes from."""
+
+    name: str = Field(min_length=1)
+    what_they_do: str = Field(min_length=1)
+    #: Absent is a real answer — plenty of companies do not publish pricing,
+    #: and an invented figure is worse than an admitted gap.
+    pricing: str | None = None
+    citation: Citation
+
+
+class GraveyardEntry(BaseModel):
+    """A company that tried this and stopped. The most instructive kind of competitor."""
+
+    name: str = Field(min_length=1)
+    fate: str = Field(min_length=1)
+    citation: Citation
+
+
+class CompetitorMap(SpecialistReport):
+    """Competitor's output. See spec section 4.3.
+
+    The named failure mode is "no competitors found", which is almost never a
+    finding — it is usually a research failure, or evidence that nobody wants
+    the thing. ``graveyard`` is what makes the difference detectable: an empty
+    competitor list *and* an empty graveyard means the agent under-searched,
+    and the caller re-dispatches rather than reporting an open field.
+    """
+
+    competitors: list[Competitor] = Field(default_factory=list)
+    pricing_bands: list[str] = Field(default_factory=list)
+    positioning_gaps: list[str] = Field(default_factory=list)
+    graveyard: list[GraveyardEntry] = Field(default_factory=list)
+    moat_assessment: str = Field(min_length=1)
+
+    def _cited(self) -> list[Citation]:
+        return (
+            super()._cited()
+            + [competitor.citation for competitor in self.competitors]
+            + [entry.citation for entry in self.graveyard]
+        )
+
+    @property
+    def looks_under_searched(self) -> bool:
+        """Nobody alive and nobody dead. Spec section 4.3."""
+        return not self.competitors and not self.graveyard
+
+
+#: A threshold with no number in it is not a threshold. "Not enough interest"
+#: cannot fail; "fewer than 3 of 10 rank this a top-3 problem" can.
+_HAS_A_NUMBER = re.compile(r"\d")
+
+
+class ValidationTest(BaseModel):
+    """One test that can actually fail."""
+
+    assumption: str = Field(min_length=1)
+    method: str = Field(min_length=1)
+    threshold: str = Field(min_length=1)
+
+    @model_validator(mode="after")
+    def _threshold_is_falsifiable(self) -> Self:
+        if not _HAS_A_NUMBER.search(self.threshold):
+            raise ValueError(
+                f"threshold {self.threshold!r} states no number, so the test cannot fail"
+            )
+        return self
+
+
+class ValidationPlan(SpecialistReport):
+    """Validation's output. See spec section 4.4.
+
+    The named failure mode is tests designed to pass. ``kill_criteria`` is
+    required and must contain a number, so the bar is a thing reality can fall
+    short of. It is written before the test runs and stored in ``decisions``
+    at plan time — the point being that the bar is set by a founder not yet
+    invested in the result.
+    """
+
+    riskiest_assumption: str = Field(min_length=1)
+    tests: list[ValidationTest] = Field(min_length=1)
+    interview_script: list[str] = Field(min_length=1)
+    kill_criteria: str = Field(min_length=1)
+
+    @model_validator(mode="after")
+    def _kill_criteria_is_falsifiable(self) -> Self:
+        if not _HAS_A_NUMBER.search(self.kill_criteria):
+            raise ValueError(
+                f"kill criteria {self.kill_criteria!r} states no number, so nothing "
+                "could ever meet it"
+            )
+        return self
+
+
+class NextAction(BaseModel):
+    """Something to actually do. Spec section 4.5: not advice.
+
+    An owner, a date and a definition of done are all required. Drop any one
+    and this becomes a suggestion, which is the failure mode the Execution
+    agent exists to avoid.
+    """
+
+    action: str = Field(min_length=1)
+    owner: str = Field(min_length=1)
+    due: date
+    done_when: str = Field(min_length=1)
+
+
+class MvpScope(BaseModel):
+    """What is in, and — required — what is out.
+
+    A scope with no explicit exclusions is not a scope. Spec section 4.5.
+    """
+
+    included: list[str] = Field(min_length=1)
+    excluded: list[str] = Field(min_length=1)
+
+
+class ExecutionPlan(SpecialistReport):
+    """Execution's output. See spec section 4.5."""
+
+    mvp_scope: MvpScope
+    pricing_hypothesis: str = Field(min_length=1)
+    first_10_channel: str = Field(min_length=1)
+    next_actions: list[NextAction] = Field(min_length=1)
+
+
+class Critique(SpecialistReport):
+    """The Critic's output. See spec section 4.6.
+
+    Two fields are required that a sycophantic critique would leave empty, and
+    that is the point of requiring them. ``fatal_flaws`` must hold at least
+    one entry: an agent briefed to argue the idea is bad, returning nothing,
+    has not done the job it exists to do. ``what_would_change_my_mind`` forces
+    a falsifiable position — without it a critique can hedge indefinitely and
+    never be wrong, which is the comfortable failure this agent must not have.
+    """
+
+    fatal_flaws: list[str] = Field(min_length=1)
+    graveyard_analysis: str = Field(min_length=1)
+    verdict: Verdict
+    what_would_change_my_mind: str = Field(min_length=1)

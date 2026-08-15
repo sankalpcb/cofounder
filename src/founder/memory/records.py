@@ -47,8 +47,24 @@ class FactKind(str, Enum):
     CONSTRAINT = "constraint"
 
 
+#: What each kind means, in the words a model is given. Five bare enum values
+#: are not a taxonomy — asked to classify against them, a real model filed
+#: "shipped a payments integration" under `network` and `capital` on
+#: successive runs. The glossary lives here, next to the enum, so every schema
+#: that offers these choices offers the same definitions of them.
+FACT_KIND_GLOSSARY = (
+    "skill: something this founder can do or has personally built. "
+    "network: specific people or groups they have unusual access to. "
+    "capital: money, runway, budget, or funding already raised. "
+    "obsession: a problem they return to when nobody is paying them to. "
+    "constraint: something that rules ideas out — hours per week, location, "
+    "obligations, things they will not do."
+)
+
 #: Facts that rot. "Has six months of runway" is true in March and dangerous in
-#: September, so these kinds get an expiry even when none was stated.
+#: September, so these kinds get an expiry even when none was stated. Note what
+#: this costs when a fact is misfiled: a skill labelled `capital` silently
+#: expires in 90 days and disappears from the founder's profile.
 VOLATILE_KINDS = frozenset({FactKind.CAPITAL, FactKind.CONSTRAINT})
 
 #: How long a volatile fact is trusted when the founder gave no horizon.

@@ -8,9 +8,10 @@ entry point later builds the same objects and calls the same sessions.
 import os
 import uuid
 
+import click
 import typer
 
-from founder.agents.onboarding import DEFAULT_MAX_QUESTIONS, Onboarding
+from founder.agents.onboarding import DEFAULT_MAX_QUESTIONS, Abandoned, Onboarding
 from founder.agents.research import MarketResearch, ResearchError
 from founder.config import ConfigError, Settings, load_settings
 from founder.memory.migrate import migrate as run_migrations
@@ -123,9 +124,14 @@ def onboard(
     def ask(question: str) -> str:
         typer.echo("")
         typer.echo(question)
-        # Blank is a valid answer: a founder who does not want to answer a
-        # question should be able to move past it rather than invent something.
-        return typer.prompt("  ", default="", show_default=False)
+        try:
+            # Blank is a valid answer: a founder who does not want to answer a
+            # question should move past it rather than invent something.
+            return typer.prompt(">", default="", show_default=False, prompt_suffix=" ")
+        except (click.Abort, EOFError):
+            # Ctrl-C or Ctrl-D ends the interview; it does not discard it.
+            # Everything answered so far is already stored.
+            raise Abandoned from None
 
     try:
         result = agent.run(founder_id=founder_id, ask=ask)
@@ -135,6 +141,8 @@ def onboard(
 
     typer.echo("")
     typer.echo(render_interview(result))
+    typer.echo("")
+    typer.echo("`founder profile` shows everything known; `founder onboard` again adds to it.")
 
 
 @app.command()

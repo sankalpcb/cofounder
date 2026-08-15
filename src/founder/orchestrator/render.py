@@ -51,7 +51,11 @@ def render_dossier(result: ResearchResult) -> str:
     lines.append("FINDINGS")
     if dossier.findings:
         for finding in dossier.findings:
-            refs = " ".join(f"[{numbers[c.source_id]}]" for c in finding.citations)
+            # One reference per source, however many passages were quoted from
+            # it. A claim backed twice by one page is not a claim backed by
+            # two sources, and "[3] [3]" is exactly how it would read.
+            cited = dict.fromkeys(numbers[c.source_id] for c in finding.citations)
+            refs = " ".join(f"[{number}]" for number in cited)
             lines.append(f"  • {finding.claim} {refs}")
     else:
         # Rendering an empty list as a blank section reads like a clean run.

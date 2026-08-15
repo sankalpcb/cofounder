@@ -13,18 +13,27 @@ this specific founder has tried, what failed, and where their edge lies.
 
 Full design: [`docs/superpowers/specs/2026-08-15-founder-agent-design.md`](docs/superpowers/specs/2026-08-15-founder-agent-design.md).
 
-## Status — M0 (spine)
+## Status — M0 (spine) and M1 (memory)
 
-Market Research is the one specialist built end to end. Complete: package
-skeleton, model adapter, config, CLI, Postgres schema for all seven stores, and
-eval tiers 1–3 in CI.
+Two agents run end to end: Market Research, and the founder interview that
+fills memory. All seven stores are implemented behind one protocol, with
+ranking, slice assembly, and a CLI over the whole thing.
 
-Verified live end to end: `founder research "<topic>"` returns a cited dossier
-built from real search results, with unsupported claims discarded.
+Verified live, not just against fakes: an interview stores ten correctly typed
+facts, and a *separate* research session — sharing nothing but the database —
+reaches the model carrying those facts, files its findings as evidence against
+a named idea, and refuses to invent a TAM the sources do not support.
 
 The three tiers resolve to `muse-spark-1.2-contributor`, `muse-spark-1.2` and
-`muse-spark-1.1` on Meta's Model API. Next up is M1 — the remaining six memory
-stores, slice assembly, and the founder onboarding interview.
+`muse-spark-1.1` on Meta's Model API.
+
+Semantic recall is the one part of M1 not running: that provider serves no
+embedding model, so retrieval is lexical, recency and confidence today, behind
+an `Embedder` seam in `models/embeddings.py`. The `vector(1536)` columns stay
+null rather than being filled by a model nobody chose — the dimension is
+semi-permanent, and a wrong choice costs a re-embed of everything ever stored.
+
+Next is M2 — the six remaining specialists, and orchestrator routing.
 
 ## Quickstart
 
@@ -32,8 +41,19 @@ stores, slice assembly, and the founder onboarding interview.
 docker compose up -d          # Postgres + pgvector on :5433, migrations auto-applied
 uv sync
 cp .env.example .env          # then fill in the keys
-uv run founder research "dental practice management software market"
+uv run founder migrate        # applies anything the container's volume missed
+
+uv run founder onboard        # the interview: five questions, then follow-ups
+uv run founder profile        # what the system knows, and where it learned it
+
+uv run founder idea add "Claim denial autopilot" --one-liner "Chase denied dental claims"
+uv run founder research "dental claim denial software" --idea "Claim denial autopilot"
+uv run founder idea kill "Claim denial autopilot" --reason "Overjet already ships it"
 ```
+
+`migrate` is a command rather than a container detail because compose applies
+migrations only to an empty volume — a database created before a migration was
+written would never see it.
 
 ## How a claim earns its place
 
@@ -53,6 +73,28 @@ number. Three mechanisms, in order of how much work they do:
    derivation whose every input is sourced — recomputed here from those inputs —
    or a range with stated uncertainty. A bare point estimate cannot be
    constructed; the type rejects it.
+
+## How a fact earns its place
+
+Memory is the differentiating asset, so its failure mode is the expensive one:
+a profile of plausible generalities — "technical founder", "interested in AI" —
+that fits anybody and grounds nothing. The mechanisms mirror the research
+agent's, pointed at a different kind of source.
+
+1. **Every fact quotes the founder.** The interview copies a span from the
+   answer and checks it against what was actually said, the same string
+   comparison that verifies a research citation. A fact the founder did not
+   say is discarded and *reported as discarded*.
+2. **Inference is labelled and capped.** A fact an agent concluded rather than
+   was told is stored as `inferred:<agent>` at confidence 0.7 or less, so a
+   guess can never outrank a statement in retrieval.
+3. **Facts about money and time expire.** Capital and constraint facts get a
+   horizon, defaulting to 90 days, because "I have six months of runway" is a
+   different sentence in March and in September.
+4. **Contradictions are surfaced, never resolved silently.** A newer fact
+   supersedes an older one in retrieval; both rows survive, and the
+   disagreement is shown to the founder — the only person who knows which is
+   true.
 
 ## Tests
 

@@ -182,3 +182,57 @@ def test_the_schema_the_model_sees_carries_the_rules_it_must_follow():
     assert set(fact_schema["required"]) >= {"kind", "value", "evidence_span", "inferred", "confidence"}
     assert "verbatim" in fact_schema["properties"]["evidence_span"]["description"]
     assert "whole days" in fact_schema["properties"]["expires_in_days"]["description"]
+
+
+def test_the_model_is_told_what_the_five_kinds_mean():
+    # Five bare enum values are not a taxonomy. Asked to classify against them
+    # with no definitions, a real model filed "shipped a payments integration"
+    # under `network` on one run and `capital` on the next.
+    described = ExtractedFact.model_json_schema()["properties"]["kind"]["description"]
+
+    for kind in FactKind:
+        assert f"{kind.value}:" in described
+
+
+def test_the_model_is_told_which_kind_a_question_was_fishing_for():
+    # The interview knows each opening question's target; the model does not,
+    # and that prior is free to pass along.
+    model = FakeModel()
+
+    run(model)
+
+    assert "founder's skill" in model.prompts[0]
+
+
+def test_a_follow_up_carries_no_target_because_it_has_none():
+    # Follow-ups queue behind the remaining openers, so every kind is asked
+    # about before any thread is pursued in depth — this one is question six.
+    model = FakeModel(Extraction(facts=[], follow_up="Which of those did you own end to end?"))
+
+    run(model, max_questions=6)
+
+    assert len(model.prompts) == 6
+    assert "was asked to learn about" not in model.prompts[5]
+
+
+def test_an_abandoned_interview_keeps_what_it_already_learned():
+    # Ctrl-D at question three must not cost the founder questions one and two.
+    from founder.agents.onboarding import Abandoned
+
+    store = InMemoryStore()
+    founder = store.ensure_founder("test")
+    asked: list[str] = []
+
+    def ask(question: str) -> str:
+        asked.append(question)
+        if len(asked) == 3:
+            raise Abandoned
+        return ANSWER
+
+    result = Onboarding(model=FakeModel(*[Extraction(facts=[a_fact()])] * 5), store=store).run(
+        founder_id=founder, ask=ask, now=NOW
+    )
+
+    assert result.questions_asked == 2
+    assert len(result.saved) == 2
+    assert len(store.profile_facts(founder, now=NOW)) == 2

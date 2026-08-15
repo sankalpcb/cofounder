@@ -138,3 +138,31 @@ def test_money_is_abbreviated_by_magnitude():
     assert humanise_money(2_400_000_000) == "$2.4B"
     assert humanise_money(24_000) == "$24.0K"
     assert humanise_money(240) == "$240"
+
+
+def test_a_source_quoted_twice_is_referenced_once():
+    # A claim backed by two passages from one page is not a claim backed by
+    # two sources, and "[1] [1]" is exactly how it would read.
+    source = Source(id=uuid.uuid4(), url="https://example.com/a", fetched_at=datetime.now())
+    dossier = ResearchDossier(
+        findings=[
+            Finding(
+                claim="clinics spend about $1,200 a year",
+                citations=[
+                    Citation(source_id=source.id, quote="spend roughly $1,200"),
+                    Citation(source_id=source.id, quote="and rising 40% annually"),
+                ],
+            )
+        ],
+        sources=[source],
+        confidence=0.6,
+        market_size=MarketSize(low=1e8, high=4e8, uncertainty="no public data"),
+        incumbents=[],
+        why_now="cloud migration",
+        risks=[],
+    )
+
+    rendered = render_dossier(ResearchResult(dossier=dossier))
+
+    assert "[1] [1]" not in rendered
+    assert "clinics spend about $1,200 a year [1]" in rendered

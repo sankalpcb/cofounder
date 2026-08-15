@@ -34,6 +34,7 @@ from pydantic import BaseModel, Field
 from founder.agents.groundedness import quote_is_supported
 from founder.memory.records import (
     DEFAULT_STALE_AFTER_DAYS,
+    FACT_KIND_GLOSSARY,
     INFERENCE_CONFIDENCE_CAP,
     STATED_BY_FOUNDER,
     VOLATILE_KINDS,
@@ -103,7 +104,12 @@ worth naming. A good interview is short. Return null when the thread is done."""
 class ExtractedFact(BaseModel):
     """One fact as the model is asked to express it."""
 
-    kind: FactKind = Field(description="which kind of fact this is")
+    kind: FactKind = Field(
+        description=(
+            "which kind of fact this is. The five choices are not "
+            f"self-explanatory, so — {FACT_KIND_GLOSSARY}"
+        )
+    )
     value: str = Field(
         min_length=1,
         description=(
@@ -168,6 +174,15 @@ class OnboardingResult:
         return "; ".join(parts)
 
 
+class Abandoned(Exception):
+    """Raised by ``ask`` when the founder ends the interview early.
+
+    Not an error. A founder who stops halfway has still told the system
+    things, and losing them because they pressed Ctrl-D would be the system's
+    fault rather than theirs.
+    """
+
+
 class Model(Protocol):
     def structured(self, **kwargs): ...
 
@@ -199,14 +214,20 @@ class Onboarding:
         was, and the transcript is what a later session recalls.
         """
         at = now or datetime.now(timezone.utc)
-        pending: list[str] = [question for _, question in OPENING_QUESTIONS]
+        # Each opening question targets a kind, and the model is told which:
+        # that is a strong prior the interview has and the model does not.
+        # Follow-ups target nothing in particular, so they carry None.
+        pending: list[tuple[FactKind | None, str]] = list(OPENING_QUESTIONS)
         saved: list[ProfileFact] = []
         discarded: list[ExtractedFact] = []
         asked = 0
 
         while pending and asked < self._max_questions:
-            question = pending.pop(0)
-            answer = ask(question).strip()
+            target, question = pending.pop(0)
+            try:
+                answer = ask(question).strip()
+            except Abandoned:
+                break
             asked += 1
 
             self._store.append_turn(
@@ -223,7 +244,7 @@ class Onboarding:
                 tier=Tier.STRONG,
                 schema=Extraction,
                 system=SYSTEM_PROMPT,
-                user=_prompt(question, answer),
+                user=_prompt(question, answer, target),
                 requires={Capability.STRUCTURED_OUTPUT},
             )
 
@@ -236,7 +257,7 @@ class Onboarding:
             # Follow-ups queue behind the remaining openers, so every kind of
             # fact gets asked about before any thread is pursued in depth.
             if extraction.follow_up:
-                pending.append(extraction.follow_up)
+                pending.append((None, extraction.follow_up))
 
         return OnboardingResult(saved=saved, discarded=discarded, questions_asked=asked)
 
@@ -279,5 +300,19 @@ def stale_after_for(extracted: ExtractedFact, at: datetime) -> datetime | None:
     return at + timedelta(days=days) if days else None
 
 
-def _prompt(question: str, answer: str) -> str:
-    return f"Question asked:\n{question}\n\nThe founder answered:\n{answer}"
+def _prompt(question: str, answer: str, target: FactKind | None = None) -> str:
+    """The answer, with the question that produced it and what it was after.
+
+    An answer without its question is ambiguous — "two evenings a week" is a
+    constraint or a commitment depending on what was asked — and an answer
+    without the kind it was fishing for leaves the model guessing at a
+    taxonomy it has only seen the labels of.
+    """
+    aim = (
+        f"\n\nThis question was asked to learn about the founder's {target.value}. "
+        "Facts of other kinds may still appear in the answer; label those correctly "
+        "rather than forcing them into this one."
+        if target is not None
+        else ""
+    )
+    return f"Question asked:\n{question}{aim}\n\nThe founder answered:\n{answer}"

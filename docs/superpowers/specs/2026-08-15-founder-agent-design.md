@@ -125,6 +125,16 @@ and the adapter selects a model that satisfies them rather than degrading every
 agent to the weakest provider's feature set. A provider that lacks a required
 capability is excluded from routing for that agent, not silently accommodated.
 
+**A rule the model cannot see is a rule it will not follow.** This has now cost
+two live runs, in two forms. First a required field enforced by a validator the
+model never saw, so the provider left it blank. Then an enum — the five fact
+kinds — shipped as five bare words with no definitions, and the model filed
+"shipped a payments integration" under `network` on one run and `capital` on the
+next. The mislabel was not cosmetic: `capital` is a volatile kind, so every
+misfiled skill silently acquired a 90-day expiry. The general form: whatever the
+model must obey belongs in the schema it is sent, including the *meaning* of
+every choice it is offered.
+
 **Current models (resolved 2026-08-16).** The placeholder `muse-spark-contributor`
 named in the original draft does not exist. The real models on Meta's Model API
 are `muse-spark-1.2-contributor`, `muse-spark-1.2` and `muse-spark-1.1`, and the
@@ -220,6 +230,21 @@ adapter, and the column dimension follows it. Changing embedder later requires a
 re-embed migration — treat the initial choice as semi-permanent and pick a model
 with a stable, widely supported dimension.
 
+> **Current state (M1).** No embedder is in use. The provider serving the
+> muse-spark models has no embedding model — `GET /v1/models` returns three chat
+> models — and picking a second vendor in passing, while building retrieval, is
+> exactly the semi-permanent decision this paragraph warns about. `models/embeddings.py`
+> holds the `Embedder` protocol and nothing implements it; retrieval reads its
+> absence as "lexical only" rather than as an error, and the embedding columns
+> stay null. A null embedding is honest. An embedding from a model nobody chose
+> would be worse than none, because retrieval would look like it was working.
+
+**Retrieval as built.** Three legs, each failing differently: relevance (does
+this share the task's words — wrong on synonyms, which is what the semantic leg
+is for), recency (exponential decay, six-month half-life), and confidence (a
+founder's statement outranks an agent's inference). Relevance alone surfaces the
+same fact for every task; recency alone surfaces whatever was typed last.
+
 Two columns carry disproportionate weight:
 
 - **`profile_facts.stale_after`** — facts with an expiry. "Has 6 months runway"
@@ -254,7 +279,12 @@ size; and retrieval quality is tuned in one place rather than seven.
 2. Inferred facts are marked `inferred:<agent>` and capped at `confidence <=
    0.7`. Only founder statements exceed that.
 3. Contradictions never overwrite. Both rows survive, newest wins in retrieval,
-   and the conflict is surfaced to the founder to resolve.
+   and the conflict is surfaced to the founder to resolve. Two facts of one kind
+   count as contradicting when their terms overlap past a threshold; each
+   superseded fact is paired with the *newest* fact it disagrees with, so three
+   revisions of a runway figure read as two contradictions against the current
+   number rather than three pairs among themselves. A fact merely restated is
+   corroboration, deduplicated rather than reported.
 4. `founder_id` on every table from the first migration.
 
 ---
@@ -493,6 +523,12 @@ onboarding interview.
 *Done when:* two separate sessions run, and the second demonstrably uses what
 the first learned.
 
+*Status: done*, with the semantic half of retrieval deferred for want of an
+embedder (see section 3). The done-when is an executable test —
+`tests/tier1/test_session.py` interviews a founder in one session and researches
+in another sharing nothing but the store — and was confirmed live: an interview
+stored ten facts, and a separate research run reached the model carrying them.
+
 **M2 — Six thin specialists.** All six interactive specialists, shallow but
 typed; orchestrator routing and synthesis.
 
@@ -533,7 +569,17 @@ and later specialists slot into proven infrastructure.
 
 1. **Founder onboarding depth.** How long is the initial profile interview
    before the system is useful? Too short and fit-scoring is weak; too long and
-   nobody finishes it. Resolve empirically at M1.
+   nobody finishes it.
+
+   *M1 answer, provisional:* five opening questions — one per fact kind — plus
+   model-proposed follow-ups queued behind them, under a hard ceiling of twelve.
+   One live interview at five questions produced ten usable facts, which was
+   enough for a later research session to work from. The ceiling exists because
+   a long interview is abandoned halfway, and half an interview is worse than a
+   short one: the founder believes they have been understood. Abandoning is
+   supported rather than punished — the transcript and facts are written turn by
+   turn, so Ctrl-D at question three keeps questions one and two. `questions_asked`
+   is reported so the right depth stays a measurement rather than a guess.
 2. **Source access terms.** Reddit and several data sources have shifting API
    terms. Confirm what is permissible before M0's tool work.
 3. **Evidence strength rubric.** `anecdote | signal | proof` needs written

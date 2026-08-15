@@ -20,6 +20,11 @@ from typing import Self
 
 from pydantic import BaseModel, Field, model_validator
 
+# The report vocabulary and the stored vocabulary are the same vocabulary.
+# Two enums with the same members would drift the first time one gained a
+# value, and the drift would show up as evidence that fails to round-trip.
+from founder.agents.contracts import Direction, Strength
+
 
 class RuleViolation(Exception):
     """A write that would break one of memory's own rules.
@@ -130,18 +135,6 @@ class DeadIdea(BaseModel):
 
     title: str
     kill_reason: str
-
-
-class Direction(str, Enum):
-    SUPPORTS = "supports"
-    REFUTES = "refutes"
-    NEUTRAL = "neutral"
-
-
-class Strength(str, Enum):
-    ANECDOTE = "anecdote"
-    SIGNAL = "signal"
-    PROOF = "proof"
 
 
 class EvidenceItem(BaseModel):

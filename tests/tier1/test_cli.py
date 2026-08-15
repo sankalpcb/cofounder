@@ -6,6 +6,8 @@ from typer.testing import CliRunner
 from founder.agents.contracts import Citation, Finding, MarketSize, ResearchDossier, Source
 from founder.agents.research import ResearchError, ResearchResult
 from founder.config import Settings
+from founder.agents.onboarding import Extraction, ExtractedFact
+from founder.memory.records import FactKind
 from founder.memory.store import InMemoryStore
 from founder.orchestrator import cli
 
@@ -32,14 +34,39 @@ def a_dossier() -> ResearchDossier:
     )
 
 
+class FixedExtraction:
+    """Stands in for the model during an interview."""
+
+    def structured(self, **kwargs):
+        return Extraction(
+            facts=[
+                ExtractedFact(
+                    kind=FactKind.SKILL,
+                    value="shipped a payments integration for 200 dental clinics",
+                    evidence_span="shipped a payments integration for 200 dental clinics",
+                    inferred=False,
+                    confidence=0.9,
+                    expires_in_days=None,
+                )
+            ]
+        )
+
+
 class StubAgent:
     def __init__(self, result=None, error: Exception | None = None):
         self._result = result
         self._error = error
         self.calls: list[dict] = []
 
-    def research(self, *, topic: str, founder_id: uuid.UUID, max_results: int = 8):
-        self.calls.append({"topic": topic, "founder_id": founder_id, "max_results": max_results})
+    def research(self, *, topic: str, founder_id: uuid.UUID, max_results: int = 8, memory=None):
+        self.calls.append(
+            {
+                "topic": topic,
+                "founder_id": founder_id,
+                "max_results": max_results,
+                "memory": memory,
+            }
+        )
         if self._error:
             raise self._error
         return self._result
@@ -58,9 +85,10 @@ def wire(monkeypatch):
         def load(env):
             if settings_error:
                 raise settings_error
-            return Settings(tavily_api_key="k", database_url="postgresql:///x", meta_api_key="m")
+            return Settings(database_url="postgresql:///x", tavily_api_key="k", meta_api_key="m")
 
         monkeypatch.setattr(cli, "build", build)
+        monkeypatch.setattr(cli, "build_store", lambda settings: store)
         monkeypatch.setattr(cli, "load_settings", load)
         return store
 
@@ -127,7 +155,7 @@ def test_a_command_that_calls_a_model_refuses_without_the_provider_key(monkeypat
     monkeypatch.setattr(
         cli,
         "load_settings",
-        lambda env: Settings(tavily_api_key="k", database_url="postgresql:///x"),
+        lambda env: Settings(database_url="postgresql:///x", tavily_api_key="k"),
     )
 
     result = runner.invoke(cli.app, ["research", "x"])
@@ -156,3 +184,126 @@ def test_a_run_that_discarded_claims_still_exits_zero(wire):
 
     assert result.exit_code == 0
     assert "DISCARDED" in result.stdout
+
+
+# -- memory commands -------------------------------------------------------
+
+
+def test_research_shows_what_memory_contributed(wire):
+    # A founder cannot tell whether an answer used what they told the system
+    # unless the system shows its working.
+    agent = StubAgent(ResearchResult(dossier=a_dossier()))
+    store = wire(agent)
+    founder_id = store.ensure_founder("me")
+    store.save_profile_fact(
+        founder_id=founder_id,
+        kind=FactKind.NETWORK,
+        value="knows 30 dental practice owners",
+        confidence=0.9,
+        source="stated_by_founder",
+    )
+
+    result = runner.invoke(cli.app, ["research", "dental billing"])
+
+    assert "knows 30 dental practice owners" in result.stdout
+    assert "knows 30 dental practice owners" in agent.calls[0]["memory"].render()
+
+
+def test_research_can_file_its_findings_against_an_idea(wire):
+    agent = StubAgent(ResearchResult(dossier=a_dossier()))
+    store = wire(agent)
+
+    result = runner.invoke(
+        cli.app, ["research", "dental billing", "--idea", "Dental billing autopilot"]
+    )
+
+    assert result.exit_code == 0
+    assert "filed as evidence" in result.stdout
+    idea = store.ideas(store.ensure_founder("me"))[0]
+    assert len(store.evidence(idea.id)) == 1
+
+
+def test_profile_of_an_unknown_founder_says_how_to_start(wire):
+    wire(StubAgent())
+
+    result = runner.invoke(cli.app, ["profile"])
+
+    assert result.exit_code == 0
+    assert "founder onboard" in result.stdout
+
+
+def test_profile_prints_provenance_alongside_each_fact(wire):
+    # The founder is the only person who can catch an inference that has
+    # drifted into being treated as something they said.
+    store = wire(StubAgent())
+    store.save_profile_fact(
+        founder_id=store.ensure_founder("me"),
+        kind=FactKind.SKILL,
+        value="shipped a payments integration",
+        confidence=0.7,
+        source="inferred:onboarding",
+    )
+
+    result = runner.invoke(cli.app, ["profile"])
+
+    assert "shipped a payments integration" in result.stdout
+    assert "inferred:onboarding" in result.stdout
+
+
+def test_an_idea_can_be_recorded_and_listed(wire):
+    wire(StubAgent())
+
+    runner.invoke(cli.app, ["idea", "add", "Dental billing", "--one-liner", "Chase unpaid claims"])
+    result = runner.invoke(cli.app, ["idea", "list"])
+
+    assert "Dental billing" in result.stdout
+    assert "exploring" in result.stdout
+
+
+def test_killing_an_idea_records_the_reason_it_died(wire):
+    wire(StubAgent())
+    runner.invoke(cli.app, ["idea", "add", "Yet another CRM", "--one-liner", "A CRM, again"])
+
+    runner.invoke(
+        cli.app, ["idea", "kill", "Yet another CRM", "--reason", "four incumbents give it away"]
+    )
+    result = runner.invoke(cli.app, ["idea", "list"])
+
+    assert "killed: four incumbents give it away" in result.stdout
+
+
+def test_killing_an_idea_that_does_not_exist_says_so(wire):
+    wire(StubAgent())
+
+    result = runner.invoke(cli.app, ["idea", "kill", "Nothing", "--reason", "n/a"])
+
+    assert result.exit_code == 1
+    assert "No idea called" in result.stdout
+
+
+def test_the_interview_stores_what_the_founder_says(wire, monkeypatch):
+    store = wire(StubAgent())
+    monkeypatch.setattr(cli, "build_model", lambda settings: FixedExtraction())
+
+    result = runner.invoke(
+        cli.app,
+        ["onboard", "--max-questions", "1"],
+        input="I shipped a payments integration for 200 dental clinics\n",
+    )
+
+    assert result.exit_code == 0
+    assert "LEARNED" in result.stdout
+    assert store.profile_facts(store.ensure_founder("me"))
+
+
+def test_the_interview_needs_the_provider_key_before_it_asks_anything(monkeypatch):
+    monkeypatch.setattr(
+        cli,
+        "load_settings",
+        lambda env: Settings(database_url="postgresql:///x", tavily_api_key="k"),
+    )
+
+    result = runner.invoke(cli.app, ["onboard"])
+
+    assert result.exit_code == 1
+    assert "META_API_KEY" in result.stdout

@@ -22,14 +22,28 @@ def test_settings_are_read_from_the_supplied_environment():
     assert settings.database_url.endswith("/founder")
 
 
-def test_a_missing_required_variable_names_itself_in_the_error():
-    # A run that dies three calls deep with a 401 costs more to diagnose than
-    # one that refuses at startup saying which variable is absent.
+def test_a_missing_database_url_names_itself_in_the_error():
+    # A run that dies three calls deep costs more to diagnose than one that
+    # refuses at startup saying which variable is absent.
     env = an_env()
-    del env["TAVILY_API_KEY"]
+    del env["DATABASE_URL"]
+
+    with pytest.raises(ConfigError, match="DATABASE_URL"):
+        load_settings(env)
+
+
+def test_a_key_a_command_needs_is_named_by_that_command():
+    # Listing a stored profile needs no search key. Requiring one to load
+    # would be a demand the work does not justify, so the requirement belongs
+    # to the command rather than to loading.
+    settings = load_settings({k: v for k, v in an_env().items() if k != "TAVILY_API_KEY"})
 
     with pytest.raises(ConfigError, match="TAVILY_API_KEY"):
-        load_settings(env)
+        settings.require("TAVILY_API_KEY")
+
+
+def test_requiring_a_key_that_is_present_passes_quietly():
+    load_settings(an_env()).require("TAVILY_API_KEY", "META_API_KEY")
 
 
 def test_a_blank_required_variable_is_treated_as_missing():
@@ -39,12 +53,14 @@ def test_a_blank_required_variable_is_treated_as_missing():
 
 def test_every_missing_variable_is_reported_at_once():
     # Fixing one variable per failed run is a slow way to learn what is needed.
+    settings = load_settings(an_env(TAVILY_API_KEY="", META_API_KEY=""))
+
     with pytest.raises(ConfigError) as excinfo:
-        load_settings({})
+        settings.require("TAVILY_API_KEY", "META_API_KEY")
 
     message = str(excinfo.value)
     assert "TAVILY_API_KEY" in message
-    assert "DATABASE_URL" in message
+    assert "META_API_KEY" in message
 
 
 def test_the_model_provider_key_is_optional_so_offline_work_still_loads():
@@ -71,6 +87,6 @@ def test_settings_do_not_leak_secrets_when_printed():
 
 
 def test_settings_construct_directly_for_tests_without_an_environment():
-    settings = Settings(tavily_api_key="k", database_url="postgresql:///x")
+    settings = Settings(database_url="postgresql:///x", tavily_api_key="k")
 
     assert settings.meta_api_key is None

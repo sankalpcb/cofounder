@@ -12,6 +12,7 @@ from founder.agents.research import (
     MarketResearch,
     ResearchError,
 )
+from founder.agents.contracts import Direction, Strength
 from founder.memory.store import InMemoryStore
 from founder.tools.search import SearchResult
 
@@ -61,6 +62,8 @@ def a_draft(
             DraftFinding(
                 claim="clinics spend about $1,200 a year",
                 citations=[DraftCitation(source=1, quote="spend roughly $1,200 per year")],
+                direction=Direction.NEUTRAL,
+                strength=Strength.SIGNAL,
             )
         ],
         market_size=market_size or DraftMarketSize(low=1e8, high=4e8, uncertainty="no public spend data"),
@@ -176,7 +179,12 @@ def test_a_citation_pointing_past_the_last_source_is_rejected():
     search = FakeSearch(a_result())
     draft = a_draft(
         findings=[
-            DraftFinding(claim="x", citations=[DraftCitation(source=7, quote="spend roughly $1,200 per year")])
+            DraftFinding(
+                claim="x",
+                citations=[DraftCitation(source=7, quote="spend roughly $1,200 per year")],
+                direction=Direction.NEUTRAL,
+                strength=Strength.SIGNAL,
+            )
         ]
     )
 
@@ -190,7 +198,12 @@ def test_a_finding_whose_quote_is_not_in_its_source_is_discarded():
     search = FakeSearch(a_result())
     draft = a_draft(
         findings=[
-            DraftFinding(claim="clinics spend $9,000 a year", citations=[DraftCitation(source=1, quote="spend $9,000 per year")])
+            DraftFinding(
+                claim="clinics spend $9,000 a year",
+                citations=[DraftCitation(source=1, quote="spend $9,000 per year")],
+                direction=Direction.SUPPORTS,
+                strength=Strength.SIGNAL,
+            )
         ]
     )
 
@@ -210,6 +223,8 @@ def test_a_finding_keeps_its_grounded_citation_when_another_is_unsupported():
                     DraftCitation(source=1, quote="spend roughly $1,200 per year"),
                     DraftCitation(source=1, quote="and rising 40% annually"),
                 ],
+                direction=Direction.NEUTRAL,
+                strength=Strength.SIGNAL,
             )
         ]
     )

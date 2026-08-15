@@ -7,9 +7,12 @@ says so.
 """
 
 import uuid
+from collections.abc import Sequence
 
 from founder.agents.contracts import MarketSize, ResearchDossier
+from founder.agents.onboarding import OnboardingResult
 from founder.agents.research import ResearchResult
+from founder.memory.records import Idea, IdeaStatus, ProfileFact
 
 
 def humanise_money(amount: float) -> str:
@@ -74,5 +77,72 @@ def render_dossier(result: ResearchResult) -> str:
     lines += ["", "SOURCES"]
     lines += [f"  [{numbers[source.id]}] {source.url}" for source in dossier.sources]
     lines += ["", f"confidence: {dossier.confidence:.0%}"]
+
+    return "\n".join(lines)
+
+
+def render_profile(facts: Sequence[ProfileFact]) -> str:
+    """What the system knows, grouped by kind, with provenance on every line.
+
+    Provenance is printed rather than summarised away. A founder reading their
+    own profile is the only person who can catch an inference that has drifted
+    into being treated as something they said.
+    """
+    if not facts:
+        return "Nothing known about this founder yet. `founder onboard` starts the interview."
+
+    lines: list[str] = []
+    for kind in sorted({fact.kind for fact in facts}, key=lambda kind: kind.value):
+        lines.append(kind.value.upper())
+        for fact in [fact for fact in facts if fact.kind is kind]:
+            expiry = f", expires {fact.stale_after:%Y-%m-%d}" if fact.stale_after else ""
+            lines.append(
+                f"  • {fact.value}\n"
+                f"      {fact.source}, confidence {fact.confidence:.1f}, "
+                f"recorded {fact.observed_at:%Y-%m-%d}{expiry}"
+            )
+        lines.append("")
+    return "\n".join(lines).rstrip()
+
+
+def render_ideas(ideas: Sequence[Idea]) -> str:
+    """Every idea with its status, and for the dead ones, why.
+
+    Dead ideas are listed alongside live ones rather than hidden. The kill
+    reason is the most valuable thing in this store — it is what stops the
+    same idea being proposed again six weeks later.
+    """
+    if not ideas:
+        return "No ideas recorded yet. `founder idea add` records one."
+
+    lines = []
+    for idea in ideas:
+        lines.append(f"  {idea.title} [{idea.status.value}] — {idea.one_liner}")
+        if idea.status is IdeaStatus.KILLED:
+            lines.append(f"      killed: {idea.kill_reason}")
+    return "\n".join(lines)
+
+
+def render_interview(result: OnboardingResult) -> str:
+    """What the interview learned, and what it threw away learning it.
+
+    Discards are shown for the same reason a research run shows them: a model
+    inventing facts about a founder should be visible to that founder, not
+    filtered into a log nobody reads.
+    """
+    lines = [f"Interview complete — {result.summary()}", ""]
+
+    if result.saved:
+        lines.append("LEARNED")
+        lines += [
+            f"  [{fact.kind.value}] {fact.value} ({fact.source}, confidence {fact.confidence:.1f})"
+            for fact in result.saved
+        ]
+    else:
+        lines.append("Nothing was recorded. Answers with specifics give the system something to hold.")
+
+    if result.discarded:
+        lines += ["", "DISCARDED (not supported by what you actually said)"]
+        lines += [f"  ✗ [{fact.kind.value}] {fact.value}" for fact in result.discarded]
 
     return "\n".join(lines)

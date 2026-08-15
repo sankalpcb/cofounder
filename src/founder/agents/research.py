@@ -29,13 +29,16 @@ from founder.agents.contracts import (
     Citation,
     Derivation,
     DerivationInput,
+    Direction,
     Finding,
     MarketSize,
     MarketSizeShape,
     ResearchDossier,
     Source,
+    Strength,
 )
 from founder.agents.groundedness import quote_is_supported
+from founder.memory.slice import MemorySlice
 from founder.memory.store import MemoryStore
 from founder.models import Capability, Tier
 from founder.tools.search import SearchResult
@@ -62,6 +65,18 @@ class DraftCitation(BaseModel):
 class DraftFinding(BaseModel):
     claim: str = Field(min_length=1)
     citations: list[DraftCitation] = Field(min_length=1)
+    direction: Direction = Field(
+        description=(
+            "whether this claim is good news for the idea being researched, bad news, "
+            "or neither. Neutral is a real answer; most market facts are neutral"
+        )
+    )
+    strength: Strength = Field(
+        description=(
+            "anecdote for one person's experience, signal for aggregated or indirect "
+            "measurement, proof for a direct measurement of the thing itself"
+        )
+    )
 
 
 #: Sources quote money as "1.82B" or "$4.5 million". A model copying that
@@ -158,7 +173,10 @@ bare point estimate is a failure.
 - A derivation's formula is plain arithmetic over its own input names, and is \
 recomputed independently, so the inputs must be right rather than the result.
 - If the sources do not cover something, say so in open_questions rather than \
-filling the gap from memory."""
+filling the gap from memory.
+- What you are told about the founder is context for which risks and \
+incumbents matter to them. It is never evidence: it cannot support a claim, \
+and a claim it appears to support still needs a source."""
 
 
 class MarketResearch:
@@ -169,13 +187,26 @@ class MarketResearch:
         self._model = model
         self._store = store
 
-    def research(self, *, topic: str, founder_id: uuid.UUID, max_results: int = 8) -> ResearchResult:
+    def research(
+        self,
+        *,
+        topic: str,
+        founder_id: uuid.UUID,
+        max_results: int = 8,
+        memory: MemorySlice | None = None,
+    ) -> ResearchResult:
+        """Research ``topic``, in the light of what is known about this founder.
+
+        The slice is context, never evidence. What the founder has told us
+        changes which risks are worth naming and which incumbents matter; it
+        can never support a claim, because a claim is supported by a source.
+        """
         sources, bodies = self._gather(topic, founder_id, max_results)
         draft = self._model.structured(
             tier=Tier.STRONG,
             schema=DraftDossier,
             system=SYSTEM_PROMPT,
-            user=_prompt(topic, sources, bodies),
+            user=_prompt(topic, sources, bodies, memory),
             requires={Capability.TOOL_USE, Capability.STRUCTURED_OUTPUT, Capability.LONG_CONTEXT},
         )
         return self._assemble(draft, sources, bodies)
@@ -209,12 +240,18 @@ class MarketResearch:
         for draft_finding in draft.findings:
             citations = [_resolve(citation, sources) for citation in draft_finding.citations]
             supported = [c for c in citations if quote_is_supported(c.quote, bodies.get(c.source_id, ""))]
+            finding = Finding(
+                claim=draft_finding.claim,
+                citations=supported or citations,
+                direction=draft_finding.direction,
+                strength=draft_finding.strength,
+            )
             if supported:
-                kept.append(Finding(claim=draft_finding.claim, citations=supported))
+                kept.append(finding)
             else:
                 # Recorded rather than dropped silently: a run that invents
                 # half its claims should be visible as such.
-                discarded.append(Finding(claim=draft_finding.claim, citations=citations))
+                discarded.append(finding)
 
         dossier = ResearchDossier(
             findings=kept,
@@ -324,10 +361,18 @@ def evaluate(formula: str, values: dict[str, float]) -> float:
         raise ResearchError(f"formula {formula!r} divides by zero") from exc
 
 
-def _prompt(topic: str, sources: Sequence[Source], bodies: dict[uuid.UUID, str]) -> str:
+def _prompt(
+    topic: str,
+    sources: Sequence[Source],
+    bodies: dict[uuid.UUID, str],
+    memory: MemorySlice | None = None,
+) -> str:
     """Number the sources so the model can cite them without inventing ids."""
     numbered = "\n\n".join(
         f"[{index}] {source.url}\n{bodies.get(source.id, '')}"
         for index, source in enumerate(sources, start=1)
     )
-    return f"Research topic: {topic}\n\nSources:\n\n{numbered}"
+    # Memory goes first and sources last: the sources are long, and the last
+    # thing in a prompt is the thing a model treats as the material to work on.
+    context = f"{memory.render()}\n\n" if memory is not None and not memory.is_empty else ""
+    return f"{context}Research topic: {topic}\n\nSources:\n\n{numbered}"

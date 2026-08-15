@@ -38,7 +38,7 @@ Next is M2 — the six remaining specialists, and orchestrator routing.
 ## Quickstart
 
 ```bash
-docker compose up -d          # Postgres + pgvector on :5433, migrations auto-applied
+docker compose up -d          # Postgres + pgvector on :5434, migrations auto-applied
 uv sync
 cp .env.example .env          # then fill in the keys
 uv run founder migrate        # applies anything the container's volume missed

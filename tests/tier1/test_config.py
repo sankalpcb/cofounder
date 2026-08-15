@@ -8,7 +8,7 @@ pytestmark = pytest.mark.tier1
 def an_env(**overrides: str) -> dict[str, str]:
     env = {
         "TAVILY_API_KEY": "tvly-test",
-        "DATABASE_URL": "postgresql://founder:founder@localhost:5433/founder",
+        "DATABASE_URL": "postgresql://founder:founder@localhost:5434/founder",
         "META_API_KEY": "meta-test",
     }
     env.update(overrides)

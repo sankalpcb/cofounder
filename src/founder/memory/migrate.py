@@ -12,6 +12,14 @@ Two rules keep this honest:
   first migration is recorded as applied rather than re-run. Re-running it
   would fail on the first CREATE TABLE and leave the operator guessing whether
   their data was at risk.
+
+Baselining covers the *first* migration only, which makes idempotence a rule
+for every migration after it: write each one so applying it twice is a no-op.
+A fresh volume has the container entrypoint apply every file in ``migrations/``
+without writing a ledger, so the next ``founder migrate`` baselines 001 and
+replays the rest. 002 survives that because it says ``IF NOT EXISTS`` on every
+statement. A migration that does not will fail the first time someone runs the
+documented ``compose up`` then ``founder migrate`` sequence.
 """
 
 from dataclasses import dataclass

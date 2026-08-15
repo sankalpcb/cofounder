@@ -21,7 +21,7 @@ jobs:
           POSTGRES_PASSWORD: founder
           POSTGRES_DB: founder
         ports:
-          - 5433:5432
+          - 5434:5432
         options: >-
           --health-cmd "pg_isready -U founder -d founder"
           --health-interval 2s
@@ -29,7 +29,7 @@ jobs:
           --health-retries 15
 
     env:
-      DATABASE_URL: postgresql://founder:founder@localhost:5433/founder
+      DATABASE_URL: postgresql://founder:founder@localhost:5434/founder
 
     steps:
       - uses: actions/checkout@v4

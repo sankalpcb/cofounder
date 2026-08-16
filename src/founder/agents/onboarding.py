@@ -23,6 +23,7 @@ Every rule the model must follow is in the schema it is sent. None of them are
 in a validator: a rule the model cannot see is a rule it will not follow.
 """
 
+import re
 import uuid
 from collections.abc import Callable
 from dataclasses import dataclass, field
@@ -48,10 +49,26 @@ from founder.models import Capability, Tier
 AGENT_NAME = "onboarding"
 
 #: One opening question per kind of fact, in the order a founder can answer
-#: them. Skills first because it is the easiest question to answer concretely,
-#: and a founder who has answered one concrete question answers the next one
-#: concretely too.
+#: them. Skills first among the five because it is the easiest question to
+#: answer concretely, and a founder who has answered one concrete question
+#: answers the next one concretely too.
+#:
+#: The two link questions come before all of them, and are a pair: the first
+#: collects URLs, the second invites the founder to paste what is behind them.
+#: A pasted profile is the founder's own account of what they shipped and who
+#: they know, which is more specific than anything they will type from memory
+#: at question four.
 OPENING_QUESTIONS: tuple[tuple[FactKind, str], ...] = (
+    (
+        FactKind.LINK,
+        "Where do you already exist in writing? LinkedIn, GitHub, a personal site, "
+        "anywhere you have written about what you do. Paste the URLs.",
+    ),
+    (
+        FactKind.SKILL,
+        "Paste the text of your LinkedIn About and experience sections, or whatever "
+        "you have written about your work. Length is fine — paste all of it.",
+    ),
     (
         FactKind.SKILL,
         "What have you actually built or shipped? Name specific things, and say what "
@@ -240,6 +257,10 @@ class Onboarding:
                 continue
             self._store.append_turn(founder_id=founder_id, role=Role.FOUNDER, body=answer)
 
+            if target is FactKind.LINK:
+                saved.extend(self._store_links(founder_id, answer, at))
+                continue
+
             extraction = self._model.structured(
                 tier=Tier.STRONG,
                 schema=Extraction,
@@ -261,6 +282,31 @@ class Onboarding:
 
         return OnboardingResult(saved=saved, discarded=discarded, questions_asked=asked)
 
+    def _store_links(
+        self, founder_id: uuid.UUID, answer: str, at: datetime
+    ) -> list[ProfileFact]:
+        """Store every URL in the answer, without asking a model to find them.
+
+        There is no judgement here to delegate — a URL in an answer is a URL —
+        and delegating it costs more than a call. A model that alters one
+        character of a URL produces a link that looks right and resolves to
+        nothing, which is the class of error nobody thinks to check.
+        """
+        return [
+            self._store.save_profile_fact(
+                founder_id=founder_id,
+                kind=FactKind.LINK,
+                value=url,
+                # The founder pasted it. Nothing about a URL is inferred, so
+                # nothing about it is uncertain.
+                confidence=1.0,
+                source=STATED_BY_FOUNDER,
+                observed_at=at,
+                stale_after=None,
+            )
+            for url in urls_in(answer)
+        ]
+
     def _store_fact(
         self, founder_id: uuid.UUID, extracted: ExtractedFact, at: datetime
     ) -> ProfileFact:
@@ -273,6 +319,25 @@ class Onboarding:
             observed_at=at,
             stale_after=stale_after_for(extracted, at),
         )
+
+
+#: A URL as a founder pastes it, which is to say surrounded by prose. The
+#: trailing class excludes the characters that end an English sentence rather
+#: than a URL — a link inside parentheses or before a full stop is the normal
+#: case in an answer, and swallowing the punctuation gives a dead link.
+_URL = re.compile(r"https?://[^\s<>\"']+[^\s<>\"'.,;:!?)\]}]")
+
+
+def urls_in(answer: str) -> list[str]:
+    """Every distinct URL in the answer, in the order the founder wrote them.
+
+    Deduplicated because a founder who names the same profile twice has one
+    profile, and two identical facts is the rot the store exists to prevent.
+    """
+    seen: dict[str, None] = {}
+    for match in _URL.findall(answer):
+        seen.setdefault(match, None)
+    return list(seen)
 
 
 def confidence_for(extracted: ExtractedFact) -> float:

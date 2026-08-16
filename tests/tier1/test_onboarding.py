@@ -169,7 +169,8 @@ def test_the_model_sees_the_question_it_asked_alongside_the_answer():
 
     run(model)
 
-    assert OPENING_QUESTIONS[0][1] in model.prompts[0]
+    # Index 1, not 0: the first opener collects links and never reaches a model.
+    assert OPENING_QUESTIONS[1][1] in model.prompts[0]
     assert ANSWER in model.prompts[0]
 
 
@@ -184,10 +185,11 @@ def test_the_schema_the_model_sees_carries_the_rules_it_must_follow():
     assert "whole days" in fact_schema["properties"]["expires_in_days"]["description"]
 
 
-def test_the_model_is_told_what_the_five_kinds_mean():
-    # Five bare enum values are not a taxonomy. Asked to classify against them
+def test_the_model_is_told_what_every_kind_it_may_choose_means():
+    # Bare enum values are not a taxonomy. Asked to classify against them
     # with no definitions, a real model filed "shipped a payments integration"
-    # under `network` on one run and `capital` on the next.
+    # under `network` on one run and `capital` on the next. This iterates the
+    # enum rather than a list, so a kind added without a definition fails here.
     described = ExtractedFact.model_json_schema()["properties"]["kind"]["description"]
 
     for kind in FactKind:
@@ -206,13 +208,100 @@ def test_the_model_is_told_which_kind_a_question_was_fishing_for():
 
 def test_a_follow_up_carries_no_target_because_it_has_none():
     # Follow-ups queue behind the remaining openers, so every kind is asked
-    # about before any thread is pursued in depth — this one is question six.
+    # about before any thread is pursued in depth. Seven openers, of which the
+    # link question never reaches the model, so the follow-up is prompt seven.
     model = FakeModel(Extraction(facts=[], follow_up="Which of those did you own end to end?"))
 
-    run(model, max_questions=6)
+    run(model, max_questions=8)
 
-    assert len(model.prompts) == 6
-    assert "was asked to learn about" not in model.prompts[5]
+    assert len(model.prompts) == 7
+    assert "was asked to learn about" not in model.prompts[6]
+
+
+def test_the_links_answer_is_stored_without_asking_the_model():
+    # A URL in an answer is a URL. There is no judgement to delegate, and a
+    # model that alters one character produces a link that resolves to nothing.
+    model = FakeModel()
+
+    store, founder, result = run(
+        model,
+        answer="https://linkedin.com/in/me and https://github.com/me",
+        max_questions=1,
+    )
+
+    assert model.prompts == []
+    assert [f.value for f in result.saved] == [
+        "https://linkedin.com/in/me",
+        "https://github.com/me",
+    ]
+    assert {f.kind for f in result.saved} == {FactKind.LINK}
+
+
+def test_a_stored_link_is_the_founders_own_statement_at_full_confidence():
+    _, _, result = run(FakeModel(), answer="https://github.com/me", max_questions=1)
+
+    assert result.saved[0].source == "stated_by_founder"
+    assert result.saved[0].confidence == 1.0
+    assert result.saved[0].stale_after is None
+
+
+def test_punctuation_around_a_url_is_not_part_of_the_url():
+    _, _, result = run(
+        FakeModel(),
+        answer="I'm at (https://linkedin.com/in/me), and https://example.com/me.",
+        max_questions=1,
+    )
+
+    assert [f.value for f in result.saved] == [
+        "https://linkedin.com/in/me",
+        "https://example.com/me",
+    ]
+
+
+def test_the_same_link_given_twice_is_stored_once():
+    _, _, result = run(
+        FakeModel(),
+        answer="https://github.com/me and again https://github.com/me",
+        max_questions=1,
+    )
+
+    assert len(result.saved) == 1
+
+
+def test_an_answer_with_no_link_in_it_stores_nothing_and_costs_nothing():
+    # Prose is not a URL. The alternative — handing it to the model to find one
+    # — is how "my LinkedIn" becomes a plausible invented profile URL.
+    model = FakeModel()
+
+    _, _, result = run(model, answer="I don't really use LinkedIn", max_questions=1)
+
+    assert result.saved == []
+    assert model.prompts == []
+
+
+def test_the_interview_asks_for_links_before_anything_else():
+    asked: list[str] = []
+    store = InMemoryStore()
+    Onboarding(model=FakeModel(), store=store, max_questions=2).run(
+        founder_id=store.ensure_founder("test"),
+        ask=lambda question: asked.append(question) or "",
+        now=NOW,
+    )
+
+    assert "Paste the URLs" in asked[0]
+    assert "About and experience" in asked[1]
+
+
+def test_the_paste_question_is_mined_for_skills_like_any_other_answer():
+    # The question the input fix exists for: a pasted profile is long, and it
+    # is the founder's own account of what they have shipped.
+    model = FakeModel(Extraction(facts=[a_fact()]))
+
+    _, _, result = run(model, max_questions=2)
+
+    assert "About and experience" in model.prompts[0]
+    assert "founder's skill" in model.prompts[0]
+    assert [f.kind for f in result.saved] == [FactKind.SKILL]
 
 
 def test_an_abandoned_interview_keeps_what_it_already_learned():
@@ -227,7 +316,9 @@ def test_an_abandoned_interview_keeps_what_it_already_learned():
         asked.append(question)
         if len(asked) == 3:
             raise Abandoned
-        return ANSWER
+        # Question one collects links, question two is mined by the model, so
+        # each of the two answered questions leaves exactly one fact behind.
+        return "https://github.com/me" if len(asked) == 1 else ANSWER
 
     result = Onboarding(model=FakeModel(*[Extraction(facts=[a_fact()])] * 5), store=store).run(
         founder_id=founder, ask=ask, now=NOW

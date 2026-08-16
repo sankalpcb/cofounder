@@ -287,8 +287,9 @@ def test_the_interview_stores_what_the_founder_says(wire, monkeypatch):
 
     result = runner.invoke(
         cli.app,
-        ["onboard", "--max-questions", "1"],
-        input="I shipped a payments integration for 200 dental clinics\n",
+        ["onboard", "--max-questions", "2"],
+        # Question one collects links; question two is the one the model mines.
+        input="https://github.com/me\nI shipped a payments integration for 200 dental clinics\n",
     )
 
     assert result.exit_code == 0

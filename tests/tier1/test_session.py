@@ -164,7 +164,9 @@ def test_the_second_session_researches_with_what_the_first_learned():
                 ]
             )
 
-    Onboarding(model=FixedExtraction(), store=store, max_questions=1).run(
+    # Two questions, because the first opener collects links and is answered
+    # by a regex; the network fact this test is about comes from the second.
+    Onboarding(model=FixedExtraction(), store=store, max_questions=2).run(
         founder_id=founder,
         ask=lambda question: "I can get 30 dental practice owners on a call this week.",
         now=NOW,

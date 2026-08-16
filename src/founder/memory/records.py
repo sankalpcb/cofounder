@@ -38,13 +38,20 @@ class RuleViolation(Exception):
 
 
 class FactKind(str, Enum):
-    """The five things worth knowing about a founder. Spec section 3."""
+    """The things worth knowing about a founder. Spec section 3.
+
+    ``link`` names where the founder exists in writing. Onboarding writes it
+    from a regex rather than from a model, because a URL needs no judgement to
+    recognise and a model that alters one character of one produces a link
+    that resolves to nothing.
+    """
 
     SKILL = "skill"
     NETWORK = "network"
     CAPITAL = "capital"
     OBSESSION = "obsession"
     CONSTRAINT = "constraint"
+    LINK = "link"
 
 
 #: What each kind means, in the words a model is given. Five bare enum values
@@ -52,13 +59,20 @@ class FactKind(str, Enum):
 #: "shipped a payments integration" under `network` and `capital` on
 #: successive runs. The glossary lives here, next to the enum, so every schema
 #: that offers these choices offers the same definitions of them.
+#:
+#: Every kind the enum offers is defined here, `link` included. Onboarding
+#: does not need the definition — its links come from a regex — but the enum
+#: is what a model sees, and an undefined choice in a list of defined ones is
+#: the bug this glossary was written to fix.
 FACT_KIND_GLOSSARY = (
     "skill: something this founder can do or has personally built. "
     "network: specific people or groups they have unusual access to. "
     "capital: money, runway, budget, or funding already raised. "
     "obsession: a problem they return to when nobody is paying them to. "
     "constraint: something that rules ideas out — hours per week, location, "
-    "obligations, things they will not do."
+    "obligations, things they will not do. "
+    "link: a URL the founder gave for their own profile or writing. Only ever "
+    "a URL copied from what they said, never one you construct for them."
 )
 
 #: Facts that rot. "Has six months of runway" is true in March and dangerous in

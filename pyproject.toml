@@ -12,6 +12,12 @@ dependencies = [
     "requests>=2.34.2",
 ]
 
+[project.optional-dependencies]
+# Optional, not base: `founder.telemetry` imports the SDK in one function in
+# one file, so tiers 1-3 stay free of it by construction rather than by
+# everyone remembering to keep them that way.
+observability = ["langfuse>=4"]
+
 [project.scripts]
 founder = "founder.orchestrator.cli:app"
 

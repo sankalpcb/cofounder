@@ -231,3 +231,87 @@ def test_running_the_same_idea_twice_reuses_the_idea_row():
 
     assert first.idea.id == second.idea.id
     assert len(store.ideas(first.idea.founder_id)) == 1
+
+
+# -- what the run says about itself -------------------------------------------
+
+
+def test_the_run_is_traced_as_one_span_per_stage(tracer):
+    # The ordering is the whole point of this pipeline, and a trace that did
+    # not show it would not be worth writing. Research must appear before the
+    # critique, with the second slice assembled between them.
+    store = InMemoryStore()
+    founder = store.ensure_founder("f")
+
+    IdeaRun(researcher=FakeResearcher(), critic=FakeCritic(), store=store, tracer=tracer).run(
+        founder_id=founder, title="ClinicBook", one_liner="booking for dental clinics"
+    )
+
+    assert tracer.names() == [
+        "idea run",
+        "assemble slice",
+        "research",
+        "file evidence",
+        "assemble slice",
+        "critique",
+        "record verdict",
+    ]
+
+
+def test_every_stage_is_nested_under_the_run(tracer):
+    store = InMemoryStore()
+    founder = store.ensure_founder("f")
+
+    IdeaRun(researcher=FakeResearcher(), critic=FakeCritic(), store=store, tracer=tracer).run(
+        founder_id=founder, title="ClinicBook", one_liner="booking for dental clinics"
+    )
+
+    assert tracer.observations[0].depth == 0
+    assert all(o.depth == 1 for o in tracer.observations[1:])
+
+
+def test_the_run_is_filed_under_the_idea_it_is_about(tracer):
+    # Re-running an idea weeks later should land beside the original rather
+    # than in an unrelated trace. That is the comparison the 30-day revisit
+    # cycle exists to invite.
+    store = InMemoryStore()
+    founder = store.ensure_founder("f")
+
+    result = IdeaRun(
+        researcher=FakeResearcher(), critic=FakeCritic(), store=store, tracer=tracer
+    ).run(founder_id=founder, title="ClinicBook", one_liner="booking for dental clinics")
+
+    assert tracer.observations[0].metadata["session_id"] == str(result.idea.id)
+
+
+def test_the_verdict_is_recorded_on_the_run(tracer):
+    store = InMemoryStore()
+    founder = store.ensure_founder("f")
+
+    IdeaRun(
+        researcher=FakeResearcher(), critic=FakeCritic(Verdict.PIVOT), store=store, tracer=tracer
+    ).run(founder_id=founder, title="ClinicBook", one_liner="booking for dental clinics")
+
+    assert tracer.observations[0].output["verdict"] == "pivot"
+
+
+def test_the_evidence_count_is_recorded_on_its_own_step(tracer):
+    # A run that filed nothing looks identical to one that filed six, unless
+    # the number is written down where the run can be read back.
+    store = InMemoryStore()
+    founder = store.ensure_founder("f")
+
+    IdeaRun(researcher=FakeResearcher(), critic=FakeCritic(), store=store, tracer=tracer).run(
+        founder_id=founder, title="ClinicBook", one_liner="booking for dental clinics"
+    )
+
+    filed = [o for o in tracer.observations if o.name == "file evidence"][0]
+    assert filed.output == {"evidence_written": 1}
+
+
+def test_an_untraced_run_still_produces_its_result():
+    store = InMemoryStore()
+
+    result = run_once(store)
+
+    assert result.verdict is not None

@@ -181,3 +181,32 @@ def test_the_second_session_researches_with_what_the_first_learned():
     assert "stated_by_founder" in prompt_context
     # And the interview itself is recalled, not just the extracted fact.
     assert any("dental" in turn.body for turn in agent.memory.recent)
+
+
+# -- what a session says about itself -----------------------------------------
+
+
+def test_a_research_session_is_traced_as_one_run_with_its_stages(tracer):
+    store = InMemoryStore()
+    founder = store.ensure_founder("test")
+    agent = FakeResearcher(store, founder)
+
+    ResearchSession(agent=agent, store=store, tracer=tracer).run(
+        founder_id=founder, topic="dental billing", idea_title="Dental billing autopilot"
+    )
+
+    assert tracer.names() == ["research session", "assemble slice", "research", "file evidence"]
+
+
+def test_a_session_without_an_idea_is_traced_without_one(tracer):
+    # A topic-only run has nothing to file findings against. Inventing a
+    # session id for it would group unrelated runs together.
+    store = InMemoryStore()
+    founder = store.ensure_founder("test")
+    agent = FakeResearcher(store, founder)
+
+    ResearchSession(agent=agent, store=store, tracer=tracer).run(
+        founder_id=founder, topic="dental billing"
+    )
+
+    assert tracer.observations[0].metadata["session_id"] is None

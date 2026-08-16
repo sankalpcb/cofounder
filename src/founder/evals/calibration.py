@@ -15,6 +15,12 @@ there is nothing to quote.
 Two gates, not one. Agreement has to clear the threshold, *and* it has to have
 been measured over enough outputs to mean anything. Perfect agreement across
 three examples is noise, and perfect noise is the most persuasive kind.
+
+Three, once a measurement is stored rather than computed on the spot. An
+agreement is evidence about the judge that produced it and about no other, so
+a measurement kept on disk can outlive the judge it describes. ``labels.py``
+detects that and fills in ``stale_reason``; this module only has to honour it,
+which it does by refusing the same way it refuses a thin one.
 """
 
 from collections.abc import Iterable, Sequence
@@ -41,10 +47,16 @@ class Calibration:
 
     rubric: str
     pairs: tuple[Pair, ...] = ()
+    #: Why these pairs no longer describe the judge in use, if they do not.
+    #: Absent for a calibration measured here and now, which is why every
+    #: caller that computes one rather than loading one can ignore it.
+    stale_reason: str | None = None
 
     @classmethod
-    def over(cls, rubric: str, pairs: Iterable[Pair]) -> "Calibration":
-        return cls(rubric=rubric, pairs=tuple(pairs))
+    def over(
+        cls, rubric: str, pairs: Iterable[Pair], *, stale_reason: str | None = None
+    ) -> "Calibration":
+        return cls(rubric=rubric, pairs=tuple(pairs), stale_reason=stale_reason)
 
     @property
     def agreement(self) -> float:
@@ -61,7 +73,11 @@ class Calibration:
 
     @property
     def is_trusted(self) -> bool:
-        return len(self.pairs) >= MINIMUM_HAND_LABELS and self.agreement >= AGREEMENT_THRESHOLD
+        return (
+            self.stale_reason is None
+            and len(self.pairs) >= MINIMUM_HAND_LABELS
+            and self.agreement >= AGREEMENT_THRESHOLD
+        )
 
     @property
     def disagreements(self) -> list[Pair]:
@@ -69,7 +85,16 @@ class Calibration:
         return [pair for pair in self.pairs if pair[0] != pair[1]]
 
     def why_untrusted(self) -> str | None:
-        """What stands between this calibration and being believed."""
+        """What stands between this calibration and being believed.
+
+        Staleness is reported ahead of the two gates, and it silences them:
+        quoting "agrees 91% of the time" while explaining that the sentence is
+        about a judge nobody is running invites the number to be repeated
+        without the explanation, which is the failure this whole module exists
+        to prevent.
+        """
+        if self.stale_reason is not None:
+            return self.stale_reason
         if len(self.pairs) < MINIMUM_HAND_LABELS:
             return (
                 f"calibrated on {len(self.pairs)} hand-labelled outputs, "

@@ -89,20 +89,24 @@ def _meta(model: str) -> ModelSpec:
     )
 
 
-#: Only three models exist on this API today, so the bands map onto them
-#: directly: newest-and-premium, newest-standard, previous generation. If the
-#: contributor tier turns out not to be the stronger model, this mapping is the
-#: only thing that changes.
+#: Three models exist on this API, but only one is sanctioned for ordinary
+#: work, so every band maps onto it. The tiers stay as a routing vocabulary —
+#: agents keep declaring what they need and the cost model keeps reading the
+#: band — but a tier no longer buys a cheaper model. Giving a band its own
+#: model again is a change here and nowhere else.
 _REGISTRY: dict[Tier, ModelSpec] = {
     Tier.STRONG: _meta("muse-spark-1.2-contributor"),
-    Tier.MID: _meta("muse-spark-1.2"),
-    Tier.CHEAP: _meta("muse-spark-1.1"),
+    Tier.MID: _meta("muse-spark-1.2-contributor"),
+    Tier.CHEAP: _meta("muse-spark-1.2-contributor"),
 }
 
 
-#: The contrarian pool. Only the strong tier has an entry, because only the
-#: Critic asks for the lane; every other tier falls back to the default rather
-#: than failing, so asking for diversity is never an error.
+#: The contrarian pool, and the one sanctioned exception to the single-model
+#: rule above: a Critic running the same model it is checking shares that
+#: model's blind spots exactly, which is the failure spec 4.6 exists to
+#: prevent. Only the strong tier has an entry, because only the Critic asks
+#: for the lane; every other tier falls back to the default rather than
+#: failing, so asking for diversity is never an error.
 _CONTRARIAN: dict[Tier, ModelSpec] = {
     Tier.STRONG: _meta("muse-spark-1.2"),
 }

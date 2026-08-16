@@ -32,6 +32,7 @@ from founder.agents.scout import Detected, ScoutResult
 from founder.memory.records import SignalStatus
 from founder.memory.slice import MemorySlice, SliceLimits, assemble
 from founder.models.embeddings import Embedder
+from founder.telemetry import NullTracer, Tracer
 
 #: What the memory slice is ranked against. Not a question the founder asked —
 #: there isn't one — so it names the shape of the work instead, which ranks the
@@ -86,47 +87,74 @@ class ScoutRun:
         per_query: int = DEFAULT_PER_QUERY,
         limits: SliceLimits = SliceLimits(),
         embedder: Embedder | None = None,
+        tracer: Tracer | None = None,
     ) -> None:
         self._scout = scout
         self._store = store
         self._per_query = per_query
         self._limits = limits
         self._embedder = embedder
+        self._tracer = tracer or NullTracer()
 
     def run(
         self, *, founder_id: uuid.UUID, now: datetime | None = None
     ) -> ScheduledResult:
         at = now or datetime.now(timezone.utc)
 
-        known = self._store.signals(founder_id)
-        remaining = WEEKLY_SIGNAL_CEILING - sum(
-            1
-            for signal in known
-            if signal.surfaced_at is not None and signal.surfaced_at > at - CEILING_WINDOW
-        )
+        with self._tracer.run(
+            "scout sweep",
+            user_id=str(founder_id),
+            # A sweep has no idea to belong to. The day it swept is what groups
+            # it with the re-run that follows when something looked wrong.
+            session_id=at.date().isoformat(),
+        ) as run:
+            known = self._store.signals(founder_id)
+            remaining = WEEKLY_SIGNAL_CEILING - sum(
+                1
+                for signal in known
+                if signal.surfaced_at is not None and signal.surfaced_at > at - CEILING_WINDOW
+            )
 
-        memory = assemble(
-            self._store,
-            founder_id=founder_id,
-            task=SWEEP_TASK,
-            now=at,
-            limits=self._limits,
-            embedder=self._embedder,
-        )
+            with self._tracer.step("assemble slice"):
+                memory = assemble(
+                    self._store,
+                    founder_id=founder_id,
+                    task=SWEEP_TASK,
+                    now=at,
+                    limits=self._limits,
+                    embedder=self._embedder,
+                )
 
-        result = self._scout.scan(
-            founder_id=founder_id,
-            memory=memory,
-            seen={signal.content_hash for signal in known},
-            remaining=max(remaining, 0),
-            per_query=self._per_query,
-        )
+            with self._tracer.step("scan", input={"remaining": max(remaining, 0)}) as step:
+                result = self._scout.scan(
+                    founder_id=founder_id,
+                    memory=memory,
+                    seen={signal.content_hash for signal in known},
+                    remaining=max(remaining, 0),
+                    per_query=self._per_query,
+                )
+                step.update(output={"detected": len(result.detected)})
+
+            with self._tracer.step("record signals") as step:
+                stored = self._record(founder_id, result, at)
+                step.update(output={"stored": stored})
+
+            # A sweep that surfaced nothing because it found nothing and one
+            # that surfaced nothing because the ceiling was spent are different
+            # runs, and both numbers are needed to tell them apart.
+            run.update(
+                output={
+                    "detected": len(result.detected),
+                    "surfaced": sum(1 for event in result.detected if event.surfaced),
+                    "remaining": max(remaining, 0),
+                }
+            )
 
         return ScheduledResult(
             result=result,
             memory=memory,
             remaining=max(remaining, 0),
-            stored=self._record(founder_id, result, at),
+            stored=stored,
         )
 
     def _record(self, founder_id: uuid.UUID, result: ScoutResult, at: datetime) -> int:

@@ -6,16 +6,24 @@ are the subjective face of a failure mode section 4 already names structurally
 failure rather than at a vague "weak". A scale whose worst label is "could be
 better" cannot report that the thing the design exists to prevent has happened.
 
-**Nothing here is calibrated.** ``CALIBRATIONS`` is empty because no outputs
-have been hand-labelled yet, so every tier-4 score this system can produce is
-unreportable — ``RubricScore.value`` is ``None`` and the describe line says a
-human should read the outputs instead. That is the correct state, not a gap
-waiting on more code: the machinery is complete and the gate is closed because
-the twenty labels per rubric do not exist. Filing them opens it.
+**Whether anything here is calibrated is now a question about the corpus on
+disk rather than about this file.** ``calibrations`` reads
+``calibration/<rubric>.json``, which is where ``labels.py`` files hand labels
+and the measurement taken against them. With no corpus it returns nothing, so
+every tier-4 score is unreportable — ``RubricScore.value`` is ``None`` and the
+describe line says a human should read the outputs instead. That remains the
+correct state until somebody labels twenty outputs per rubric; what has
+changed is that there is now a way to do it, and the gate opens by filing
+labels rather than by editing code.
 """
 
+from collections.abc import Mapping
+from pathlib import Path
+
 from founder.evals.calibration import Calibration
-from founder.evals.judge import Label, Rubric
+from founder.evals.judge import Judge, Label, Rubric
+from founder.evals.labels import JudgeFingerprint, LabelBook
+from founder.models import Lane, Tier, resolve
 
 #: Ideation's failure mode is generic slop (spec section 4.1). The type system
 #: already forces a proposal to point at a real profile fact; this asks the
@@ -72,6 +80,53 @@ CRITIQUE_SUBSTANCE = Rubric(
 
 RUBRICS = {rubric.name: rubric for rubric in (IDEA_NON_GENERICITY, CRITIQUE_SUBSTANCE)}
 
-#: Rubric name to the agreement measured against hand labels. Empty until
-#: somebody sits down with twenty outputs per rubric. See the module docstring.
-CALIBRATIONS: dict[str, Calibration] = {}
+#: Which lane the agent this rubric grades actually ran on. Kept here rather
+#: than left to each caller because getting it wrong is silent: the judge
+#: would grade a Critic with the very model the Critic used, which is the
+#: correlated blind spot spec 4.6 exists to avoid, and nothing downstream
+#: would notice. Ideation runs on the default lane; the Critic is the one
+#: agent that asks for the contrarian one.
+GRADED_LANE = {
+    IDEA_NON_GENERICITY.name: Lane.DEFAULT,
+    CRITIQUE_SUBSTANCE.name: Lane.CONTRARIAN,
+}
+
+
+def judge_fingerprint(rubric: Rubric, graded_lane: Lane | None = None) -> JudgeFingerprint:
+    """Fingerprint the judge that would grade ``rubric`` right now.
+
+    The lane matters and is not an implementation detail: the judge asks for
+    whichever lane the graded agent was *not* using, so grading a Critic that
+    ran contrarian is done by a different model than grading Ideation. A
+    calibration measured while grading one is not evidence about the other,
+    and threading the lane through here is what makes that visible rather than
+    letting one rubric's number be reused for the other's judge.
+    """
+    lane = GRADED_LANE[rubric.name] if graded_lane is None else graded_lane
+    model_id = resolve(Tier.STRONG, lane=Judge.grading_lane(lane)).model_id
+    return JudgeFingerprint.of(rubric, model_id)
+
+
+def fingerprints() -> dict[str, JudgeFingerprint]:
+    """The judge behind each rubric today, for comparing against what is stored."""
+    return {name: judge_fingerprint(rubric) for name, rubric in RUBRICS.items()}
+
+
+def calibrations(root: Path | None = None) -> dict[str, Calibration]:
+    """Every rubric's stored calibration, marked stale where the judge has moved.
+
+    A rubric nobody has measured is absent rather than present-and-empty, so
+    ``RubricScore`` can keep telling "never calibrated" apart from "calibrated
+    and not trusted" — different problems with different fixes.
+    """
+    found: dict[str, Calibration] = {}
+    for name, rubric in RUBRICS.items():
+        calibration = LabelBook.load(name, root).calibration(judge_fingerprint(rubric))
+        if calibration is not None:
+            found[name] = calibration
+    return found
+
+
+def books(root: Path | None = None) -> Mapping[str, LabelBook]:
+    """Every rubric's corpus, for the commands that report progress towards the gate."""
+    return {name: LabelBook.load(name, root) for name in RUBRICS}

@@ -82,3 +82,36 @@ def test_search_keeps_the_key_out_of_the_request_body():
     TavilySearch(api_key="secret-key", transport=transport).search("q")
 
     assert "api_key" not in transport.calls[0]["json"]
+
+
+# -- what a search says about itself ------------------------------------------
+
+
+def test_a_search_is_traced_as_a_step(tracer):
+    # Spec section 8 names the tool layer as the likeliest source of trouble.
+    # A trace that showed only model calls would be blind to exactly that.
+    transport = FakeTransport(tavily_payload(a_result()))
+
+    TavilySearch(api_key="k", transport=transport, tracer=tracer).search("dental software")
+
+    assert tracer.names() == ["tavily search"]
+
+
+def test_the_traced_search_records_the_query_and_how_much_came_back(tracer):
+    transport = FakeTransport(tavily_payload(a_result(), a_result(url="https://example.com/b")))
+
+    TavilySearch(api_key="k", transport=transport, tracer=tracer).search("dental software")
+
+    observation = tracer.observations[0]
+    assert observation.input == {"query": "dental software", "max_results": 5}
+    assert observation.output == {"results": 2}
+
+
+def test_the_api_key_never_reaches_the_trace(tracer):
+    # Traces are stored, browsed and shared. A key that rides along in one has
+    # been published to everyone with access to the stack.
+    transport = FakeTransport(tavily_payload(a_result()))
+
+    TavilySearch(api_key="secret-key", transport=transport, tracer=tracer).search("q")
+
+    assert "secret-key" not in repr(tracer.observations)

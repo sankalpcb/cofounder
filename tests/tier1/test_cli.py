@@ -79,7 +79,7 @@ def wire(monkeypatch):
     def _wire(agent: StubAgent, store: InMemoryStore | None = None, settings_error: Exception | None = None):
         store = store or InMemoryStore()
 
-        def build(settings: Settings):
+        def build(settings: Settings, tracer=None):
             return store, agent
 
         def load(env):
@@ -151,7 +151,7 @@ def test_a_command_that_calls_a_model_refuses_without_the_provider_key(monkeypat
     # command that does call one must still fail at startup with the variable
     # named, rather than several seconds later inside the provider SDK.
     agent = StubAgent(ResearchResult(dossier=a_dossier()))
-    monkeypatch.setattr(cli, "build", lambda settings: (InMemoryStore(), agent))
+    monkeypatch.setattr(cli, "build", lambda settings, tracer=None: (InMemoryStore(), agent))
     monkeypatch.setattr(
         cli,
         "load_settings",
@@ -283,7 +283,7 @@ def test_killing_an_idea_that_does_not_exist_says_so(wire):
 
 def test_the_interview_stores_what_the_founder_says(wire, monkeypatch):
     store = wire(StubAgent())
-    monkeypatch.setattr(cli, "build_model", lambda settings: FixedExtraction())
+    monkeypatch.setattr(cli, "build_model", lambda settings, tracer=None: FixedExtraction())
 
     result = runner.invoke(
         cli.app,

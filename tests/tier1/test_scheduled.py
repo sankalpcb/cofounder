@@ -148,3 +148,46 @@ def test_how_many_pages_to_pull_per_query_reaches_the_scout():
     ScoutRun(scout=scout, store=store, per_query=2).run(founder_id=founder, now=NOW)
 
     assert scout.calls[0]["per_query"] == 2
+
+
+# -- what a sweep says about itself -------------------------------------------
+
+
+def test_a_sweep_is_traced_as_one_run_with_its_stages(tracer):
+    store = InMemoryStore()
+    founder = store.ensure_founder("f")
+
+    ScoutRun(scout=FakeScout(an_event()), store=store, tracer=tracer).run(
+        founder_id=founder, now=NOW
+    )
+
+    assert tracer.names() == ["scout sweep", "assemble slice", "scan", "record signals"]
+
+
+def test_a_sweep_is_filed_under_the_day_it_swept(tracer):
+    # A sweep has no idea to belong to. The date is what groups a sweep with
+    # the re-run that follows it when something looked wrong.
+    store = InMemoryStore()
+    founder = store.ensure_founder("f")
+
+    ScoutRun(scout=FakeScout(an_event()), store=store, tracer=tracer).run(
+        founder_id=founder, now=NOW
+    )
+
+    assert tracer.observations[0].metadata["session_id"] == NOW.date().isoformat()
+
+
+def test_the_sweep_records_what_it_found_and_what_ceiling_was_left(tracer):
+    # A sweep that surfaced nothing because it found nothing and one that
+    # surfaced nothing because the ceiling was spent are different runs, and
+    # the trace has to be able to tell them apart.
+    store = InMemoryStore()
+    founder = store.ensure_founder("f")
+
+    ScoutRun(scout=FakeScout(an_event()), store=store, tracer=tracer).run(
+        founder_id=founder, now=NOW
+    )
+
+    output = tracer.observations[0].output
+    assert output["detected"] == 1
+    assert "remaining" in output

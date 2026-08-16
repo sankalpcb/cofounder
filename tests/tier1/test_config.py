@@ -90,3 +90,37 @@ def test_settings_construct_directly_for_tests_without_an_environment():
     settings = Settings(database_url="postgresql:///x", tavily_api_key="k")
 
     assert settings.meta_api_key is None
+
+
+# -- tracing, which is optional by design -------------------------------------
+
+
+def test_langfuse_keys_are_read_when_present():
+    settings = load_settings(
+        an_env(
+            LANGFUSE_PUBLIC_KEY="pk-lf-1",
+            LANGFUSE_SECRET_KEY="sk-lf-1",
+            LANGFUSE_HOST="http://localhost:3000",
+        )
+    )
+
+    assert settings.langfuse_public_key == "pk-lf-1"
+    assert settings.langfuse_secret_key == "sk-lf-1"
+    assert settings.langfuse_host == "http://localhost:3000"
+
+
+def test_settings_load_with_no_tracing_configured():
+    # Absent tracing is a valid state, not a misconfiguration. A command that
+    # refused to research an idea because the trace server was not set up
+    # would be making a demand the work does not justify.
+    settings = load_settings(an_env())
+
+    assert settings.langfuse_public_key is None
+
+
+def test_the_langfuse_secret_stays_out_of_the_repr():
+    # Settings appear in tracebacks. A key that rides along there has
+    # effectively been published.
+    settings = load_settings(an_env(LANGFUSE_SECRET_KEY="sk-lf-secret"))
+
+    assert "sk-lf-secret" not in repr(settings)

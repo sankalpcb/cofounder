@@ -25,6 +25,9 @@ _VARIABLES = {
     "DATABASE_URL": "database_url",
     "TAVILY_API_KEY": "tavily_api_key",
     "META_API_KEY": "meta_api_key",
+    "LANGFUSE_PUBLIC_KEY": "langfuse_public_key",
+    "LANGFUSE_SECRET_KEY": "langfuse_secret_key",
+    "LANGFUSE_HOST": "langfuse_host",
 }
 
 
@@ -35,6 +38,12 @@ class Settings:
     #: logs, and a key that rides along there has effectively been published.
     tavily_api_key: str | None = field(default=None, repr=False)
     meta_api_key: str | None = field(default=None, repr=False)
+    #: Tracing. Never required, by anything: a run that refused to start
+    #: because the trace server was not configured would be demanding something
+    #: the work does not need. Absent tracing is a valid state.
+    langfuse_public_key: str | None = field(default=None, repr=False)
+    langfuse_secret_key: str | None = field(default=None, repr=False)
+    langfuse_host: str | None = None
 
     def require(self, *variables: str) -> None:
         """Raise unless every named variable is present.
@@ -63,4 +72,7 @@ def load_settings(env: Mapping[str, str]) -> Settings:
         database_url=present["DATABASE_URL"],
         tavily_api_key=present.get("TAVILY_API_KEY"),
         meta_api_key=present.get("META_API_KEY"),
+        langfuse_public_key=present.get("LANGFUSE_PUBLIC_KEY"),
+        langfuse_secret_key=present.get("LANGFUSE_SECRET_KEY"),
+        langfuse_host=present.get("LANGFUSE_HOST"),
     )

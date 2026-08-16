@@ -7,23 +7,26 @@ says so.
 """
 
 import uuid
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 
 from founder.agents.competitor import CompetitorResult
 from founder.agents.contracts import (
     WEEKLY_SIGNAL_CEILING,
+    IdeaProposal,
     MarketSize,
     ResearchDossier,
     SpecialistReport,
     Verdict,
 )
 from founder.agents.critic import CritiqueResult
+from founder.evals.calibration import MINIMUM_HAND_LABELS
 from founder.agents.execution import ExecutionResult
 from founder.agents.ideation import IdeationResult
 from founder.agents.onboarding import OnboardingResult
 from founder.agents.research import ResearchResult
 from founder.agents.sourcing import Mining
 from founder.agents.validation import ValidationResult
+from founder.evals.labels import LabelBook
 from founder.memory.records import Idea, IdeaStatus, ProfileFact
 
 
@@ -480,6 +483,76 @@ def render_ideas(ideas: Sequence[Idea]) -> str:
         if idea.status is IdeaStatus.KILLED:
             lines.append(f"      killed: {idea.kill_reason}")
     return "\n".join(lines)
+
+
+def render_proposal_for_grading(proposal: IdeaProposal) -> str:
+    """One proposal, alone, as a human and a judge both read it when grading.
+
+    Separate from ``render_proposals`` and deliberately so. The rubric asks
+    whether *this proposal* rests on something particular to the founder, and
+    a screen holding three of them collects one label for three judgements —
+    which is not a hand label anybody can compare a judge against.
+
+    No source numbers, because there is no numbered list here to refer to; the
+    pain quote is printed in full instead. Groundedness is tier 3's question
+    and has already been asked by the time a proposal reaches this corpus.
+    """
+    return "\n".join(
+        [
+            f"{proposal.title} — {proposal.one_liner}",
+            f"why this founder: {proposal.why_this_founder.why}",
+            f"  based on: {proposal.why_this_founder.fact_value}",
+            f'pain evidence: "{proposal.pain_evidence.quote}"',
+            f"why now: {proposal.why_now}",
+            f"first customer: {proposal.first_customer}",
+        ]
+    )
+
+
+def render_calibration_status(books: Mapping[str, LabelBook], current: Mapping) -> str:
+    """How far each rubric is from being allowed to report a number.
+
+    Written as distance-to-gate rather than as a pass/fail, because the
+    honest answer for a long while is "not yet, and here is how much is left".
+    A status that said only "uncalibrated" would be true every day until it
+    suddenly was not, and would never tell anybody how much labelling to do.
+    """
+    lines = ["TIER-4 CALIBRATION", ""]
+
+    for name, book in sorted(books.items()):
+        labelled, collected = len(book.labelled), len(book.entries)
+        lines.append(f"  {name}")
+        lines.append(
+            f"    {labelled} of {collected} collected outputs labelled; "
+            f"{MINIMUM_HAND_LABELS} labels needed"
+        )
+
+        calibration = book.calibration(current.get(name))
+        if calibration is None:
+            remaining = max(0, MINIMUM_HAND_LABELS - labelled)
+            lines.append(
+                "    never measured — "
+                + (
+                    f"label {remaining} more, then `founder calibrate {name}`"
+                    if remaining
+                    else f"enough labels to measure: `founder calibrate {name}`"
+                )
+            )
+        elif calibration.is_trusted:
+            lines.append(
+                f"    ✓ reporting numbers — judge agrees with a human "
+                f"{calibration.agreement:.0%} of the time"
+            )
+        else:
+            lines.append(f"    ✗ not reporting numbers — it {calibration.why_untrusted()}")
+            if calibration.disagreements:
+                lines.append(
+                    f"      {len(calibration.disagreements)} disagreements, "
+                    f"which is what the rubric's wording gets fixed from"
+                )
+        lines.append("")
+
+    return "\n".join(lines).rstrip()
 
 
 def render_interview(result: OnboardingResult) -> str:

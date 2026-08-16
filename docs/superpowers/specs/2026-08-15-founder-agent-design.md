@@ -111,6 +111,7 @@ Consequences of the supervisor choice, accepted:
 | Orchestration | LangGraph | Explicit graph state, durable checkpointing (long research runs resume after a crash), native fan-out, model-agnostic |
 | Model routing | LiteLLM | One call signature across providers; per-agent routing by config |
 | Store | Postgres + pgvector | Structured facts and semantic recall in one database |
+| Observability | Langfuse, self-hosted | One trace per run; token volume per tier measured rather than forecast |
 | Interface | CLI (Typer or equivalent); FastAPI later | Effort goes to agent quality, not UI |
 
 ### Provider agnosticism
@@ -137,8 +138,12 @@ every choice it is offered.
 
 **Current models (resolved 2026-08-16).** The placeholder `muse-spark-contributor`
 named in the original draft does not exist. The real models on Meta's Model API
-are `muse-spark-1.2-contributor`, `muse-spark-1.2` and `muse-spark-1.1`, and the
-tiers map onto them in that order. The API is OpenAI-compatible and lives at
+are `muse-spark-1.2-contributor`, `muse-spark-1.2` and `muse-spark-1.1`. The
+tiers briefly mapped onto them in that order; they no longer do. Every tier now
+resolves to `muse-spark-1.2-contributor`, on the owner's instruction that
+ordinary work not be spent on a lesser model. The Critic's contrarian lane
+keeps `muse-spark-1.2` and is the only exception. The API is
+OpenAI-compatible and lives at
 `https://api.meta.ai/v1`; the older Llama API at `api.llama.com` was retired in
 July 2026. All three are reasoning models — they spend most of a reply on
 reasoning tokens before emitting any content, so the token budget is sized for
@@ -149,6 +154,30 @@ fills a band touches no agent code.
 
 The provider adapter and capability declarations are built as specified, because
 retrofitting them later would mean reworking every call site.
+
+### Observability
+
+The same rule, for the same reason. **Every observation goes through
+`telemetry/`, which exposes one interface. No observability SDK is imported
+outside that package.** The argument for provider agnosticism was never
+specific to model vendors — it is that a vendor's shapes spread through a
+codebase by being convenient, and by the time swapping one is worth doing it is
+no longer possible. Tracing spreads the same way and faster, because it wants
+to be everywhere by nature.
+
+`import langfuse` therefore appears in exactly one file, and a vendor name
+appears in no signature outside that package. The default is a no-op tracer, so
+an untraced run is the ordinary path rather than a degraded one, and tiers 1-3
+keep running with no secrets, no network and no observability SDK.
+
+Two properties are load-bearing and worth stating separately from the
+implementation. **Observability never takes down a run:** the adapter guards
+every call into the SDK, says so once on the first failure, and goes quiet.
+**Tracing is never required:** the keys sit outside `_REQUIRED` and outside
+every command's `require(...)`, because absent tracing is a valid state rather
+than a misconfiguration.
+
+Full design: `2026-08-16-langfuse-observability-design.md`.
 
 ---
 
@@ -457,11 +486,13 @@ weeks. Defences:
 
 Routing is by task shape, not vendor.
 
-> **Current state:** the tiers resolve to `muse-spark-1.2-contributor`,
-> `muse-spark-1.2` and `muse-spark-1.1` respectively, so the tier an agent
-> requests now has a real behavioural effect. Only three models exist on this
-> API, so the cheap/strong split within the research agents is a split across
-> generations rather than across price points.
+> **Current state (2026-08-16):** every tier resolves to
+> `muse-spark-1.2-contributor`. The tier an agent requests is once again a
+> routing vocabulary rather than a behavioural difference — the cheap/strong
+> split inside the research agents still shapes *what each call is asked to do*,
+> but both halves now run on the same model, so the split buys structure and no
+> longer buys cost. The Critic's contrarian lane still resolves to
+> `muse-spark-1.2`, which is what keeps defence 2 of 4.6 standing.
 >
 > **M3 built the split.** Market Research and Competitor now read on the cheap
 > tier and interpret on the strong one: a cheap pass reads each fetched page for
@@ -612,6 +643,56 @@ agent it grades.
 > unreportable. That is the correct shipping state rather than a gap waiting on
 > more code: filing twenty labels per rubric opens it.
 >
+> **Update (2026-08-16): filing them is now possible.** The sentence above was
+> true about the labels and wrong about the code. There was no way to file one:
+> `CALIBRATIONS` was a dict literal, `Judge.calibrate` took its samples as a
+> function argument, and nothing collected an output or asked a human what it
+> was. `evals/labels.py` and three commands close that, and the gate is still
+> shut — but now because nobody has labelled, not because there is nowhere to
+> put a label.
+>
+> The corpus fills from ordinary use. `founder ideate` and `founder critique`
+> collect what they produce into `calibration/<rubric>.json` — one entry per
+> *proposal* and one per whole critique, because the ideation rubric grades a
+> proposal and the critique rubric grades a critique, and a label covering
+> three proposals cannot be compared against a judge that graded each alone.
+> Twenty outputs is not something anyone sits down and writes; it is what
+> twenty runs leave behind.
+>
+> `founder label <rubric>` is a person, no model and no key, choosing from the
+> glossed scale the judge is shown. Every answer is on disk before the next
+> question is asked, so Ctrl-D at the fourth output keeps the first three —
+> the bargain onboarding already strikes, for the reason it strikes it. An
+> off-scale answer is skipped rather than stored, which is `Judge.calibrate`'s
+> existing rule about typos applied one step earlier.
+>
+> `founder calibrate <rubric>` runs the judge over the labels and stores the
+> agreement. `founder calibration` reports distance to the gate rather than
+> pass/fail, because "uncalibrated" is true every day until suddenly it is not
+> and never tells anybody how much labelling is left.
+>
+> **A stored agreement carries a fingerprint of the judge it is about**, and
+> this is the part that was not in the original design. An agreement is not a
+> property of a rubric; it is what happened when one model, running one system
+> prompt, chose from one particular set of glossed labels. All three get
+> edited — sharpening a label's wording is the *most likely* repair after
+> reading a disagreement — and every edit leaves the stored number looking
+> exactly as it did while silently making it evidence about a judge nobody
+> runs. So the model id and a digest of the prompt and the scale travel with
+> the pairs, a mismatch marks the calibration stale, and stale is reported in
+> place of the agreement rather than beside it: 100% agreement about a retired
+> model is the most persuasive number in the file. Confirmed by rewriting a
+> stored fingerprint and watching a trusted rubric stop reporting.
+>
+> One thing the build had to fix that it did not expect. `founder ideate`
+> collecting its output meant the *test suite* collecting fixture text into the
+> real corpus, which is text somebody would eventually hand-label — opening the
+> gate on invented output. An autouse fixture in `tests/conftest.py` points the
+> default corpus at `tmp_path` for every test, and the CLI resolves the corpus
+> directory per call rather than binding it at import so that redirect works at
+> all.
+>
+
 > The number is **withheld rather than caveated**. A score reported with a
 > warning attached is a score reported — the number is what gets quoted and
 > compared against last week, and the warning is what gets dropped. So an
@@ -843,6 +924,15 @@ one printed digest.
   the thing this milestone exists to avoid; the labels are the next piece of
   work, not more code.
 
+  *Amended 2026-08-16.* Half right. The labels are still the work and still
+  nobody's but the founder's — a label filed by the system it grades measures
+  nothing, which is the entire reason the gate exists. But "not more code" was
+  wrong: there was no command that collected an output, no command that asked
+  a human what it was, and no file for the answer to live in. That is built
+  (see section 6), so the block is now what it claimed to be. Two rubrics,
+  twenty labels each, and the corpus fills itself from runs already being
+  made.
+
 ### Reduced scope
 
 If a working system is needed within a week: M0 only — the spine, Market
@@ -861,7 +951,7 @@ and later specialists slot into proven infrastructure.
 | Signal Scout noise | Feature muted, effort wasted | Hard weekly ceiling, mandatory fit justification, silence-is-valid eval, deferred to M4 |
 | Memory rot | Slow quality decay, hard to diagnose | Explicit writes only, provenance on every row, `stale_after`, confidence caps on inferences |
 | Judge miscalibration | False confidence in quality | Hand-label agreement gate before any judge score is trusted |
-| Cost drift | System used rarely instead of daily | Cheap/strong split; per-run token budget; cost surfaced in CLI output |
+| Cost drift | System used rarely instead of daily | Cheap/strong split; per-run token budget; per-run token counts per tier in Langfuse. Dollar cost waits on real muse-spark prices — LiteLLM holds none for a custom base, and a zero rendering as a free run is worse than a blank field |
 
 ## 9. Open questions
 
@@ -902,6 +992,12 @@ and later specialists slot into proven infrastructure.
    unfalsifiable in the other direction, which is the same disease.
 4. **Cheap-tier model selection.** Which specific model per provider fills the
    cheap tier is a benchmark question, deferred to M3.
+
+   *Superseded 2026-08-16:* the cheap tier now resolves to
+   `muse-spark-1.2-contributor` like every other tier, so there is no cheap
+   model to select. The question returns if a second model is ever sanctioned.
+   The M3 answer is kept below as the record of what was running when the
+   cheap-tier reading pass was built and measured.
 
    *M3 answer, forced rather than chosen:* `muse-spark-1.1`, because it is the
    third of the three models this API serves and the bands map onto them in

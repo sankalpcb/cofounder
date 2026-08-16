@@ -28,8 +28,11 @@ facts, and a *separate* research session — sharing nothing but the database �
 reaches the model carrying those facts, files its findings as evidence against
 a named idea, and refuses to invent a TAM the sources do not support.
 
-The three tiers resolve to `muse-spark-1.2-contributor`, `muse-spark-1.2` and
-`muse-spark-1.1` on Meta's Model API.
+All three tiers resolve to `muse-spark-1.2-contributor` on Meta's Model API.
+The tiers remain as a routing vocabulary, but no ordinary call spends itself on
+a lesser model. The Critic is the one exception: its contrarian lane resolves
+to `muse-spark-1.2`, because a Critic sharing the orchestrator's model shares
+its blind spots exactly.
 
 Semantic recall is the one part of M1 not running: that provider serves no
 embedding model, so retrieval is lexical, recency and confidence today, behind
@@ -79,6 +82,18 @@ is blocked on tier 4, which still reports no numbers because nobody has
 hand-labelled anything. Choosing a target by intuition is the thing that
 milestone exists to avoid.
 
+**Calibration.** That block used to be doubly stuck: there was no way to file a
+hand label either. There is now. `ideate` and `critique` collect what they
+produce into `calibration/<rubric>.json`, `founder label <rubric>` walks you
+through them — no model, no key, every answer saved before the next question —
+and `founder calibrate <rubric>` measures how often the judge agreed with you.
+`founder calibration` says how many labels are left.
+
+A stored agreement carries a fingerprint of the judge it describes: the model,
+the system prompt, and the wording of the scale. Change any of them and the
+number retires itself, because 100% agreement is a fact about one judge and
+sharpening a rubric's labels is the most likely thing anyone does next.
+
 ## Quickstart
 
 ```bash
@@ -96,6 +111,9 @@ uv run founder run "Claim denial autopilot" --one-liner "Chase denied dental cla
 uv run founder idea kill "Claim denial autopilot" --reason "Overjet already ships it"
 
 uv run founder scout          # for a cron: usually silent, and says why
+
+uv run founder calibration    # how far tier 4 is from reporting a number
+uv run founder label idea_non_genericity   # you grade what ideate collected
 ```
 
 `founder run` is the whole loop: it researches the idea, files what survives
@@ -112,6 +130,9 @@ specialists are also available one at a time.
 | `critique <idea>` | Argues the idea is bad, and may say `kill` | Sycophancy |
 | `run <idea>` | Research, then critique of what the research found | — |
 | `scout` | Sweeps for windows that opened; surfaces at most three a week | Noise |
+| `label <rubric>` | You grade collected outputs, so tier 4 can be believed | Judge miscalibration |
+| `calibrate <rubric>` | Measures the judge against your labels | Judge miscalibration |
+| `calibration` | How many labels each rubric still needs | — |
 
 Nothing here kills an idea on your behalf. A `kill` verdict is recorded as a
 decision and printed with the command to act on it; retiring the idea stays
@@ -120,6 +141,37 @@ yours, because the kill reason outlives the run that produced it.
 `migrate` is a command rather than a container detail because compose applies
 migrations only to an empty volume — a database created before a migration was
 written would never see it.
+
+## Watching a run
+
+Every run can write itself to a self-hosted Langfuse: one trace per command,
+a span per orchestrator stage, and every model call underneath with the tier
+and lane it resolved to and the tokens it spent. The retries are visible too —
+a schema violation or a reply truncated mid-reasoning appears as its own
+observation, which is what turns "how often do these models need the
+correction round" into a number.
+
+```bash
+uv sync --extra observability
+docker compose -f docker-compose.langfuse.yml up -d   # six containers; give it a minute
+open http://localhost:3000                            # create a project, copy its keys
+```
+
+Then put `LANGFUSE_PUBLIC_KEY` and `LANGFUSE_SECRET_KEY` in `.env` and run
+anything. It is a separate compose file because `docker compose up -d` exists
+to give the tests a database, and booting ClickHouse, Redis and MinIO for that
+would be a tax on the common case.
+
+**All of it is optional and none of it can break a run.** With the keys unset
+the tracer is a no-op, which is how CI and tiers 1–3 run. With the keys set and
+the stack down, the first failure prints one line and the run continues
+untraced — losing a research run because a trace server was unreachable would
+be an absurd trade.
+
+Token counts are real; **cost is deliberately blank**. LiteLLM holds no price
+for `muse-spark` reached through a custom base, and a zero rendered as a free
+run is worse than an empty field. Real prices go in one mapping in
+`models/registry.py` and the field fills in.
 
 ## How a claim earns its place
 
@@ -214,6 +266,10 @@ least twenty outputs, and nobody has labelled anything yet. The number is
 withheld rather than caveated, because a number with a warning attached is
 still the part that gets quoted.
 
+The labels have to be yours. A label filed by the system it grades measures
+nothing, which is the whole reason the gate exists — so `founder label` is the
+one command here that is a person reading output and nothing else.
+
 ## Layout
 
 | Package | Owns |
@@ -223,8 +279,12 @@ still the part that gets quoted.
 | `tools/` | Search, fetch, scrape. Pure functions, no LLM |
 | `memory/` | Seven stores, slice assembly, retrieval |
 | `models/` | Provider adapter, tier routing, capability declarations |
+| `telemetry/` | The tracer port, a no-op, and one Langfuse adapter |
 | `evals/` | Adversarial scenarios, rubrics, and the judge's leash |
 
 Provider agnosticism is a hard requirement: every model call goes through
 `models/`, and no provider SDK is imported outside it. Agents ask for a
 capability tier — strong, mid, cheap — never a vendor.
+
+Observability follows the same rule for the same reason: every observation
+goes through `telemetry/`, and `import langfuse` appears in exactly one file.

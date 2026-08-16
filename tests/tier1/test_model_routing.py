@@ -7,27 +7,29 @@ pytestmark = pytest.mark.tier1
 API_BASE = "https://api.meta.ai/v1"
 
 
-def test_each_tier_resolves_to_a_distinct_model():
-    # The placeholder phase is over: tiers now have a behavioural effect, so
-    # asking for cheap and asking for strong must not land on the same model.
-    resolved = {tier: resolve(tier).model_id for tier in Tier}
+def test_every_tier_resolves_to_the_contributor_model():
+    # The default lane is deliberately collapsed onto one model: the tiers
+    # still exist as a routing vocabulary, but none of them may spend a call
+    # on 1.2 or 1.1. Only the contrarian lane is exempt.
+    resolved = {resolve(tier).model_id for tier in Tier}
 
-    assert len(set(resolved.values())) == len(Tier)
+    assert resolved == {"openai/muse-spark-1.2-contributor"}
 
 
 def test_the_strong_tier_gets_the_contributor_model():
     assert resolve(Tier.STRONG).model_id.endswith("muse-spark-1.2-contributor")
 
 
-def test_the_cheap_tier_gets_the_older_generation():
-    assert resolve(Tier.CHEAP).model_id.endswith("muse-spark-1.1")
+def test_the_cheap_tier_does_not_fall_back_to_an_older_generation():
+    # Cheap is a budget signal, not a licence to route elsewhere.
+    assert resolve(Tier.CHEAP).model_id.endswith("muse-spark-1.2-contributor")
 
 
 def test_model_ids_carry_the_litellm_provider_prefix():
     # LiteLLM routes on "<provider>/<model>". The Meta Model API is
     # OpenAI-compatible, so it is reached through the openai adapter pointed
     # at a custom base rather than a bespoke provider integration.
-    assert resolve(Tier.MID).model_id == "openai/muse-spark-1.2"
+    assert resolve(Tier.MID).model_id == "openai/muse-spark-1.2-contributor"
 
 
 def test_every_tier_reports_the_meta_model_api_base():

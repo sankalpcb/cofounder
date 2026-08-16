@@ -16,6 +16,7 @@ from typing import Any, TypeVar
 from pydantic import BaseModel, ValidationError
 
 from founder.models.registry import Capability, Lane, ModelSpec, Tier, resolve
+from founder.telemetry import NullTracer, Tracer, Usage
 
 T = TypeVar("T", bound=BaseModel)
 
@@ -24,6 +25,21 @@ T = TypeVar("T", bound=BaseModel)
 #: tokens before emitting any content, so a budget sized for the answer alone
 #: returns finish_reason "length" and a null message.
 MAX_COMPLETION_TOKENS = 32000
+
+
+def _usage(response: Any) -> Usage | None:
+    """Token counts, or nothing.
+
+    Nothing guarantees a provider reports usage, and a zero would render in a
+    trace as a call that cost nothing rather than a call whose cost is unknown.
+    """
+    reported = getattr(response, "usage", None)
+    if reported is None:
+        return None
+    return Usage(
+        input_tokens=getattr(reported, "prompt_tokens", 0) or 0,
+        output_tokens=getattr(reported, "completion_tokens", 0) or 0,
+    )
 
 
 class ModelError(Exception):
@@ -51,11 +67,15 @@ class ModelClient:
         self,
         completion: Callable[..., Any] = _default_completion,
         api_key: str | None = None,
+        tracer: Tracer | None = None,
     ) -> None:
         # The completion function is injected so tests exercise the real
         # parsing, validation and retry logic without a network call.
         self._completion = completion
         self._api_key = api_key
+        # Off unless someone hands one in. A client that reached for a global
+        # tracer would quietly give tiers 1-3 a network dependency.
+        self._tracer = tracer or NullTracer()
 
     def structured(
         self,
@@ -81,10 +101,21 @@ class ModelClient:
             {"role": "system", "content": system},
             {"role": "user", "content": user},
         ]
+        # Named for the schema because that is what this layer knows. It does
+        # not know which agent called it, and asking every agent to say so
+        # would put a tracer in twelve signatures to earn a nicer label.
+        observed = schema.__name__
+        about = {
+            "tier": tier.value,
+            "lane": lane.value,
+            "provider": spec.provider,
+            "schema": observed,
+        }
 
         try:
-            return self._attempt(spec, schema, messages)
+            return self._attempt(spec, schema, messages, name=observed, about=about)
         except ValidationError as first_failure:
+            retry = "schema"
             messages = messages + [
                 {
                     "role": "user",
@@ -96,6 +127,7 @@ class ModelClient:
                 }
             ]
         except TruncatedReply:
+            retry = "truncated"
             # Not a prompt problem, so nothing is quoted back — but repeating
             # the request unchanged leaves the odds exactly where they were.
             # Asking for less reasoning is the only lever available here.
@@ -111,13 +143,33 @@ class ModelClient:
             ]
 
         try:
-            return self._attempt(spec, schema, messages)
+            return self._attempt(
+                spec,
+                schema,
+                messages,
+                name=f"{observed} (retry: {retry})",
+                about={**about, "retry": retry},
+            )
         except ValidationError as second_failure:
             raise ModelError(
                 f"{spec.model_id} did not satisfy the schema after a retry: {second_failure}"
             ) from second_failure
 
-    def _attempt(self, spec: ModelSpec, schema: type[T], messages: list[dict]) -> T:
+    def _attempt(
+        self,
+        spec: ModelSpec,
+        schema: type[T],
+        messages: list[dict],
+        *,
+        name: str,
+        about: dict[str, Any],
+    ) -> T:
+        with self._tracer.generation(
+            name, model=spec.model_id, input=messages, metadata=about
+        ) as generation:
+            return self._call(spec, schema, messages, generation)
+
+    def _call(self, spec: ModelSpec, schema: type[T], messages: list[dict], generation) -> T:
         try:
             response = self._completion(
                 model=spec.model_id,
@@ -137,7 +189,14 @@ class ModelClient:
             # a second attempt at a 401 just doubles the wait.
             raise ModelError(f"calling {spec.model_id} failed: {exc}") from exc
 
+        # Recorded before the content is looked at, because a reply that spent
+        # its whole budget reasoning still spent it. Those are the calls whose
+        # cost is most worth seeing, and dropping their usage would make the
+        # expensive failure the one that looks free.
+        generation.update(usage=_usage(response))
+
         content = response.choices[0].message.content
+        generation.update(output=content)
         if not content:
             # An exhausted budget returns a null message, because reasoning
             # tokens are spent before any content. Reporting that as "not

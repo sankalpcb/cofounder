@@ -45,6 +45,7 @@ from founder.memory.records import Idea, Role
 from founder.memory.slice import MemorySlice, SliceLimits, assemble
 from founder.models.embeddings import Embedder
 from founder.orchestrator.session import AGENT_NAME as RESEARCH_NAME
+from founder.telemetry import NullTracer, Tracer
 
 #: How long a verdict stands before it is worth asking again. A critique rests
 #: on the evidence available on the day, and evidence is exactly what changes.
@@ -95,12 +96,14 @@ class IdeaRun:
         store,
         limits: SliceLimits = SliceLimits(),
         embedder: Embedder | None = None,
+        tracer: Tracer | None = None,
     ) -> None:
         self._researcher = researcher
         self._critic = critic
         self._store = store
         self._limits = limits
         self._embedder = embedder
+        self._tracer = tracer or NullTracer()
 
     def run(
         self,
@@ -112,29 +115,65 @@ class IdeaRun:
         now: datetime | None = None,
     ) -> IdeaRunResult:
         at = now or datetime.now(timezone.utc)
+        # Saved before the trace opens, because the idea's id is what files the
+        # trace under the idea. A second run six weeks later then lands beside
+        # this one rather than somewhere unrelated, which is the comparison
+        # VERDICT_REVISIT_DAYS exists to invite.
         idea = self._store.save_idea(founder_id=founder_id, title=title, one_liner=one_liner)
 
-        # Assembled before the request is recorded, so the run does not recall
-        # the question it was just asked and report it back as memory.
-        before = self._slice(founder_id, one_liner, idea.id, at)
-        self._store.append_turn(
-            founder_id=founder_id, role=Role.FOUNDER, body=f"{title}: {one_liner}"
-        )
+        with self._tracer.run(
+            "idea run",
+            input={"title": title, "one_liner": one_liner},
+            user_id=str(founder_id),
+            session_id=str(idea.id),
+        ) as run:
+            # Assembled before the request is recorded, so the run does not
+            # recall the question it was just asked and report it back as
+            # memory.
+            with self._tracer.step("assemble slice", metadata={"when": "before"}):
+                before = self._slice(founder_id, one_liner, idea.id, at)
+            self._store.append_turn(
+                founder_id=founder_id, role=Role.FOUNDER, body=f"{title}: {one_liner}"
+            )
 
-        research = self._researcher.research(
-            topic=one_liner, founder_id=founder_id, max_results=max_results, memory=before
-        )
-        written = self._file_evidence(founder_id, idea, research)
+            with self._tracer.step("research", input={"topic": one_liner}) as step:
+                research = self._researcher.research(
+                    topic=one_liner,
+                    founder_id=founder_id,
+                    max_results=max_results,
+                    memory=before,
+                )
+                step.update(output={"findings": len(research.dossier.findings)})
 
-        # Re-assembled, not reused. This is the line that makes the critique
-        # about the research: without it the Critic reads an evidence log that
-        # predates everything the run just did.
-        at_critique = self._slice(founder_id, one_liner, idea.id, at)
-        critique = self._critic.critique(
-            idea=idea, founder_id=founder_id, memory=at_critique, max_results=max_results
-        )
+            with self._tracer.step("file evidence") as step:
+                written = self._file_evidence(founder_id, idea, research)
+                step.update(output={"evidence_written": written})
 
-        self._record_verdict(founder_id, idea, critique, at)
+            # Re-assembled, not reused. This is the line that makes the
+            # critique about the research: without it the Critic reads an
+            # evidence log that predates everything the run just did.
+            with self._tracer.step("assemble slice", metadata={"when": "at critique"}):
+                at_critique = self._slice(founder_id, one_liner, idea.id, at)
+
+            with self._tracer.step("critique") as step:
+                critique = self._critic.critique(
+                    idea=idea,
+                    founder_id=founder_id,
+                    memory=at_critique,
+                    max_results=max_results,
+                )
+                step.update(output={"verdict": critique.critique.verdict.value})
+
+            with self._tracer.step("record verdict"):
+                self._record_verdict(founder_id, idea, critique, at)
+
+            run.update(
+                output={
+                    "verdict": critique.critique.verdict.value,
+                    "evidence_written": written,
+                }
+            )
+
         return IdeaRunResult(
             idea=idea,
             research=research,

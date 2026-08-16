@@ -5,6 +5,7 @@ import pytest
 from pydantic import BaseModel, Field
 
 from founder.models import Capability, ModelError, ModelClient, Tier
+from founder.models.registry import Lane
 
 pytestmark = pytest.mark.tier1
 
@@ -14,21 +15,28 @@ class Answer(BaseModel):
     score: float
 
 
-def a_response(content: str) -> SimpleNamespace:
+def a_response(content: str, usage: SimpleNamespace | None = None) -> SimpleNamespace:
     """Mimics the shape LiteLLM returns."""
-    return SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(content=content))])
+    return SimpleNamespace(
+        choices=[SimpleNamespace(message=SimpleNamespace(content=content))], usage=usage
+    )
+
+
+def tokens(prompt: int, completion: int) -> SimpleNamespace:
+    return SimpleNamespace(prompt_tokens=prompt, completion_tokens=completion)
 
 
 class FakeCompletion:
     """Stands in for litellm.completion. Records calls, replays scripted replies."""
 
-    def __init__(self, *contents: str):
+    def __init__(self, *contents: str, usage: SimpleNamespace | None = None):
         self._contents = list(contents)
+        self._usage = usage
         self.calls: list[dict] = []
 
     def __call__(self, **kwargs):
         self.calls.append(kwargs)
-        return a_response(self._contents.pop(0))
+        return a_response(self._contents.pop(0), usage=self._usage)
 
 
 def valid_json() -> str:
@@ -242,3 +250,109 @@ def test_a_second_truncation_is_reported_rather_than_retried_again():
         client(completion).structured(tier=Tier.STRONG, schema=Answer, system="s", user="u")
 
     assert len(completion.calls) == 2
+
+
+# -- what the run says about itself -------------------------------------------
+
+
+def traced(completion: FakeCompletion, tracer) -> ModelClient:
+    return ModelClient(completion=completion, api_key="k", tracer=tracer)
+
+
+def test_a_model_call_is_recorded_as_one_generation(tracer):
+    traced(FakeCompletion(valid_json()), tracer).structured(
+        tier=Tier.STRONG, schema=Answer, system="s", user="u"
+    )
+
+    assert [(o.kind, o.name) for o in tracer.observations] == [("generation", "Answer")]
+
+
+def test_the_generation_names_the_model_that_was_actually_called(tracer):
+    # The whole point of tier routing is that the agent does not know this.
+    # If a trace does not record it either, nobody knows it.
+    traced(FakeCompletion(valid_json()), tracer).structured(
+        tier=Tier.STRONG, schema=Answer, system="s", user="u"
+    )
+
+    assert tracer.observations[0].model == "openai/muse-spark-1.2-contributor"
+
+
+def test_the_generation_records_the_tier_and_lane_it_resolved_to(tracer):
+    # Section 5 forecasts 60-70% of token volume moving to the cheap tier. That
+    # is only checkable if every call says which band it was.
+    traced(FakeCompletion(valid_json()), tracer).structured(
+        tier=Tier.STRONG, schema=Answer, system="s", user="u", lane=Lane.CONTRARIAN
+    )
+
+    metadata = tracer.observations[0].metadata
+    assert metadata["tier"] == "strong"
+    assert metadata["lane"] == "contrarian"
+
+
+def test_the_generation_records_the_tokens_the_provider_reported(tracer):
+    traced(FakeCompletion(valid_json(), usage=tokens(120, 40)), tracer).structured(
+        tier=Tier.STRONG, schema=Answer, system="s", user="u"
+    )
+
+    usage = tracer.observations[0].usage
+    assert (usage.input_tokens, usage.output_tokens) == (120, 40)
+
+
+def test_a_reply_without_usage_is_recorded_without_inventing_counts(tracer):
+    # Nothing guarantees a provider reports usage. A zero here would render as
+    # a free call, which is worse than an unknown one.
+    traced(FakeCompletion(valid_json()), tracer).structured(
+        tier=Tier.STRONG, schema=Answer, system="s", user="u"
+    )
+
+    assert tracer.observations[0].usage is None
+
+
+def test_the_generation_records_what_the_model_returned(tracer):
+    traced(FakeCompletion(valid_json()), tracer).structured(
+        tier=Tier.STRONG, schema=Answer, system="s", user="u"
+    )
+
+    assert tracer.observations[0].output == valid_json()
+
+
+def test_a_schema_violation_records_the_retry_as_its_own_generation(tracer):
+    # Today the correction round is invisible: structured() either returns or
+    # raises. Two observations is what makes "how often do these models need
+    # the retry" a number rather than an impression.
+    completion = FakeCompletion(json.dumps({"verdict": "", "score": 0.7}), valid_json())
+
+    traced(completion, tracer).structured(tier=Tier.STRONG, schema=Answer, system="s", user="u")
+
+    assert tracer.names() == ["Answer", "Answer (retry: schema)"]
+
+
+def test_a_truncated_reply_records_the_retry_as_its_own_generation(tracer):
+    completion = FakeCompletion("", valid_json())
+
+    traced(completion, tracer).structured(tier=Tier.STRONG, schema=Answer, system="s", user="u")
+
+    assert tracer.names() == ["Answer", "Answer (retry: truncated)"]
+
+
+def test_a_provider_failure_is_still_raised_when_traced(tracer):
+    # Tracing observes failures. It must never absorb one.
+    def explode(**kwargs):
+        raise RuntimeError("Missing credentials")
+
+    with pytest.raises(ModelError):
+        ModelClient(completion=explode, tracer=tracer).structured(
+            tier=Tier.STRONG, schema=Answer, system="s", user="u"
+        )
+
+    assert tracer.names() == ["Answer"]
+
+
+def test_a_call_is_not_traced_at_all_by_default():
+    # The default is off. A client built without a tracer must not reach for a
+    # global one, or tiers 1-3 stop being network-free by accident.
+    completion = FakeCompletion(valid_json())
+
+    ModelClient(completion=completion).structured(
+        tier=Tier.STRONG, schema=Answer, system="s", user="u"
+    )

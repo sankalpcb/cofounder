@@ -50,9 +50,13 @@ def wire(monkeypatch):
     def _wire(store: InMemoryStore | None = None) -> InMemoryStore:
         store = store or InMemoryStore()
         monkeypatch.setattr(cli, "build_store", lambda settings: store)
-        monkeypatch.setattr(cli, "build_model", lambda settings: object())
-        monkeypatch.setattr(cli, "build_search", lambda settings: object())
-        monkeypatch.setattr(cli, "build_parts", lambda settings: (store, object(), object()))
+        # The tracer argument is accepted and ignored: these stubs stand in for
+        # the leaves that would have produced observations.
+        monkeypatch.setattr(cli, "build_model", lambda settings, tracer=None: object())
+        monkeypatch.setattr(cli, "build_search", lambda settings, tracer=None: object())
+        monkeypatch.setattr(
+            cli, "build_parts", lambda settings, tracer=None: (store, object(), object())
+        )
         monkeypatch.setattr(
             cli,
             "load_settings",
@@ -486,3 +490,62 @@ def test_scout_writes_every_detected_signal_down_surfaced_or_not(wire, monkeypat
     runner.invoke(cli.app, ["scout"])
 
     assert [signal.status for signal in store.signals(founder_id)] == [SignalStatus.SUPPRESSED]
+
+
+# -- tracing at the edge ------------------------------------------------------
+
+
+def a_traced(monkeypatch, wire):
+    """Wire the CLI up with a tracer a test can read back."""
+    from tests.conftest import RecordingTracer
+
+    store = wire()
+    an_idea(store, store.ensure_founder("me"))
+    tracer = RecordingTracer()
+    monkeypatch.setattr(cli, "build_tracer", lambda settings: tracer)
+    return store, tracer
+
+
+def test_a_command_flushes_the_tracer_before_it_exits(wire, monkeypatch):
+    # The process is short-lived and the SDK buffers in the background, so an
+    # unflushed exit loses the trace the run just wrote.
+    _, tracer = a_traced(monkeypatch, wire)
+    stub(monkeypatch, "Validation", a_validation_result())
+
+    result = runner.invoke(cli.app, ["validate", "ClinicBook"])
+
+    assert result.exit_code == 0
+    assert tracer.flushed == 1
+
+
+def test_a_command_that_fails_still_flushes_the_tracer(wire, monkeypatch):
+    # A failed run is the one whose trace is most worth having.
+    from founder.models import ModelError
+
+    _, tracer = a_traced(monkeypatch, wire)
+
+    class Exploding:
+        def __init__(self, **kwargs):
+            pass
+
+        def __getattr__(self, _):
+            def boom(**kwargs):
+                raise ModelError("provider is down")
+
+            return boom
+
+    monkeypatch.setattr(cli, "Validation", Exploding)
+
+    result = runner.invoke(cli.app, ["validate", "ClinicBook"])
+
+    assert result.exit_code != 0
+    assert tracer.flushed == 1
+
+
+def test_a_specialist_command_opens_one_run_span(wire, monkeypatch):
+    _, tracer = a_traced(monkeypatch, wire)
+    stub(monkeypatch, "Validation", a_validation_result())
+
+    runner.invoke(cli.app, ["validate", "ClinicBook"])
+
+    assert tracer.names("run") == ["founder validate"]

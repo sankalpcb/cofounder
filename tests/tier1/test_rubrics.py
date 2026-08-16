@@ -3,7 +3,14 @@
 import pytest
 
 from founder.evals.judge import Judge
-from founder.evals.rubrics import CALIBRATIONS, CRITIQUE_SUBSTANCE, IDEA_NON_GENERICITY, RUBRICS
+from founder.evals.labels import LabelBook, Measurement
+from founder.evals.rubrics import (
+    CRITIQUE_SUBSTANCE,
+    IDEA_NON_GENERICITY,
+    RUBRICS,
+    calibrations,
+    judge_fingerprint,
+)
 
 pytestmark = pytest.mark.tier1
 
@@ -44,18 +51,44 @@ def test_the_worst_label_on_each_scale_is_the_failure_mode_it_grades(rubric):
     assert not rubric.is_pass(rubric.values[0])
 
 
-def test_no_rubric_is_calibrated_yet_and_the_registry_says_so():
-    # The honest shipping state: no hand labels have been collected, so every
-    # tier-4 score is unreportable. This is a fact about the repository, not a
-    # limitation of the machinery — dropping labels in flips it.
-    assert CALIBRATIONS == {}
+def test_a_rubric_with_no_corpus_on_disk_is_not_calibrated(tmp_path):
+    # The state this repository ships in, now expressed as a fact about the
+    # corpus rather than about a dict literal: no labels filed, so every
+    # tier-4 score is unreportable. Filing labels flips it, with no code edit.
+    assert calibrations(tmp_path) == {}
 
 
-def test_every_calibration_on_file_names_a_rubric_that_exists():
-    # The check that survives the test above: labels filed under a misspelled
-    # rubric would silently never be found, and the judge would look
-    # uncalibrated forever.
-    assert set(CALIBRATIONS) <= set(RUBRICS)
+def test_a_measured_corpus_shows_up_as_that_rubrics_calibration(tmp_path):
+    fingerprint = judge_fingerprint(IDEA_NON_GENERICITY)
+    LabelBook(rubric=IDEA_NON_GENERICITY.name).measured(
+        Measurement(
+            pairs=tuple([("specific", "specific")] * 20),
+            judge=fingerprint,
+            measured_at=__import__("datetime").datetime.now(),
+        )
+    ).save(tmp_path)
+
+    found = calibrations(tmp_path)
+
+    assert set(found) == {IDEA_NON_GENERICITY.name}
+    assert found[IDEA_NON_GENERICITY.name].is_trusted
+
+
+def test_every_calibration_found_names_a_rubric_that_exists(tmp_path):
+    # Labels filed under a misspelled rubric are never found, and the judge
+    # looks uncalibrated forever with nothing to show why.
+    assert set(calibrations(tmp_path)) <= set(RUBRICS)
+
+
+def test_the_judge_grading_a_contrarian_agent_is_fingerprinted_as_a_different_judge():
+    # Grading Ideation and grading a Critic that ran contrarian are done by
+    # different models, so one's calibration is not evidence about the other.
+    from founder.models import Lane
+
+    assert (
+        judge_fingerprint(CRITIQUE_SUBSTANCE, Lane.DEFAULT).model_id
+        != judge_fingerprint(CRITIQUE_SUBSTANCE, Lane.CONTRARIAN).model_id
+    )
 
 
 def test_calibrating_compares_the_judges_labels_against_the_humans():

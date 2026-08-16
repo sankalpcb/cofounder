@@ -7,6 +7,10 @@ entry point later builds the same objects and calls the same sessions.
 
 import os
 import uuid
+from collections.abc import Sequence
+from contextlib import contextmanager
+from datetime import datetime, timezone
+from pathlib import Path
 
 import typer
 
@@ -21,6 +25,11 @@ from founder.agents.contracts import Verdict
 from founder.agents.sourcing import SourcingError
 from founder.agents.validation import Validation
 from founder.config import ConfigError, Settings, load_settings
+from founder.evals.calibration import MINIMUM_HAND_LABELS
+from founder.evals.judge import Judge
+from founder.evals import labels as labels_module
+from founder.evals.labels import LabelBook, LabelError, Measurement
+from founder.evals.rubrics import GRADED_LANE, RUBRICS, books, fingerprints, judge_fingerprint
 from founder.memory.migrate import migrate as run_migrations
 from founder.memory.records import Idea, IdeaStatus, RuleViolation
 from founder.memory.slice import assemble
@@ -28,6 +37,7 @@ from founder.memory.store import MemoryStore, PostgresStore
 from founder.models import ModelClient, ModelError
 from founder.orchestrator.pipeline import IdeaRun
 from founder.orchestrator.render import (
+    render_calibration_status,
     render_competitor_map,
     render_critique,
     render_digest,
@@ -36,11 +46,13 @@ from founder.orchestrator.render import (
     render_ideas,
     render_interview,
     render_profile,
+    render_proposal_for_grading,
     render_proposals,
     render_validation,
 )
 from founder.orchestrator.scheduled import DEFAULT_PER_QUERY, ScoutRun
 from founder.orchestrator.session import ResearchSession
+from founder.telemetry import Tracer, build_tracer
 from founder.tools.search import RequestsTransport, TavilySearch
 
 app = typer.Typer(help="An agentic system that assists founders through the startup journey.")
@@ -50,12 +62,12 @@ app.add_typer(ideas_app, name="idea")
 FOUNDER_OPTION = typer.Option("me", help="Founder handle this run belongs to.")
 
 
-def build(settings: Settings) -> tuple[MemoryStore, MarketResearch]:
+def build(settings: Settings, tracer: Tracer | None = None) -> tuple[MemoryStore, MarketResearch]:
     """Construct the real dependency graph. Replaced wholesale in tests."""
     store = PostgresStore(settings.database_url)
     agent = MarketResearch(
-        search=TavilySearch(api_key=settings.tavily_api_key, transport=RequestsTransport()),
-        model=ModelClient(api_key=settings.meta_api_key),
+        search=build_search(settings, tracer),
+        model=build_model(settings, tracer),
         store=store,
     )
     return store, agent
@@ -66,21 +78,101 @@ def build_store(settings: Settings) -> MemoryStore:
     return PostgresStore(settings.database_url)
 
 
-def build_model(settings: Settings) -> ModelClient:
-    return ModelClient(api_key=settings.meta_api_key)
+def build_model(settings: Settings, tracer: Tracer | None = None) -> ModelClient:
+    return ModelClient(api_key=settings.meta_api_key, tracer=tracer)
 
 
-def build_search(settings: Settings) -> TavilySearch:
-    return TavilySearch(api_key=settings.tavily_api_key, transport=RequestsTransport())
+def build_search(settings: Settings, tracer: Tracer | None = None) -> TavilySearch:
+    return TavilySearch(
+        api_key=settings.tavily_api_key, transport=RequestsTransport(), tracer=tracer
+    )
 
 
 #: Every specialist takes the same three collaborators, so the wiring is
 #: written once. A new specialist is a line here and a command below.
-def build_parts(settings: Settings) -> tuple[MemoryStore, ModelClient, TavilySearch]:
-    return build_store(settings), build_model(settings), build_search(settings)
+#:
+#: The tracer is not a fourth collaborator: specialists never see it. It is
+#: handed to the two leaves that produce observations — the model client and
+#: the search tool — and reaches everything between them through context.
+def build_parts(
+    settings: Settings, tracer: Tracer | None = None
+) -> tuple[MemoryStore, ModelClient, TavilySearch]:
+    return build_store(settings), build_model(settings, tracer), build_search(settings, tracer)
+
+
+@contextmanager
+def _flushing(tracer: Tracer):
+    """Always flush before leaving, whatever happened.
+
+    The process is short-lived and the SDK buffers in the background, so an
+    unflushed exit loses the trace. A failed run flushes too — that is the
+    trace most worth having.
+    """
+    try:
+        yield
+    finally:
+        tracer.flush()
+
+
+@contextmanager
+def _traced(tracer: Tracer, command: str, *, founder: str | None = None, **input):
+    """Open the run this command is, and flush on the way out.
+
+    For commands whose work is a single specialist call. The three commands
+    with an orchestrator behind them — research, run and scout — open their own
+    run span down there, where the stages are, and use ``_flushing`` instead.
+    """
+    with _flushing(tracer):
+        with tracer.run(command, input=input or None, user_id=founder) as run:
+            yield run
 
 
 SEARCH_AND_MODEL = ("TAVILY_API_KEY", "META_API_KEY")
+
+#: Defaulted to None and resolved per call rather than bound here, so the
+#: corpus a command writes to is decided when it runs. Binding
+#: ``DEFAULT_ROOT`` into the option at import time would make the real corpus
+#: the destination for anything that forgot to pass a directory — including
+#: the test suite, which would then be filing fixture text towards a gate that
+#: is supposed to open on twenty human judgements.
+CALIBRATION_DIR_OPTION = typer.Option(
+    None, "--labels", help="Directory holding the hand-labelled corpus."
+)
+
+
+def _labels_root(labels_dir: Path | None) -> Path:
+    return labels_dir if labels_dir is not None else labels_module.DEFAULT_ROOT
+
+
+def _capture(rubric: str, outputs: Sequence[str], *, produced_by: str, root: Path) -> None:
+    """Put this run's gradable output into the corpus tier 4 is waiting on.
+
+    Twenty hand-labelled outputs per rubric is not something anybody sits down
+    and writes; it is what twenty runs leave behind. So collecting is a side
+    effect of ordinary use, and labelling is a separate sitting that needs no
+    keys and calls no model.
+
+    Never fatal. A corpus that cannot be written is a labelling session
+    postponed; a research run lost to it would be a working command broken by
+    an eval-suite chore.
+    """
+    if not outputs:
+        return
+    try:
+        book = LabelBook.load(rubric, root)
+        for output in outputs:
+            book = book.collect(output, produced_by=produced_by)
+        book.save(root)
+    except OSError as exc:
+        typer.echo(f"\n(not collected for tier-4 labelling: {exc})")
+        return
+
+    if waiting := len(book.unlabelled):
+        typer.echo("")
+        typer.echo(
+            f"Collected for tier-4 labelling — {waiting} output(s) waiting. "
+            f"`founder label {rubric}`"
+        )
 
 
 def _require_idea(store: MemoryStore, founder_id: uuid.UUID, title: str) -> Idea:
@@ -174,7 +266,10 @@ def onboard(
     store = build_store(settings)
     founder_id: uuid.UUID = store.ensure_founder(founder)
 
-    agent = Onboarding(model=build_model(settings), store=store, max_questions=max_questions)
+    tracer = build_tracer(settings)
+    agent = Onboarding(
+        model=build_model(settings, tracer), store=store, max_questions=max_questions
+    )
 
     def ask(question: str) -> str:
         typer.echo("")
@@ -192,11 +287,12 @@ def onboard(
             # Everything answered so far is already stored.
             raise Abandoned from None
 
-    try:
-        result = agent.run(founder_id=founder_id, ask=ask)
-    except ModelError as exc:
-        typer.echo(f"\nInterview failed: {exc}")
-        raise typer.Exit(code=1)
+    with _traced(tracer, "founder onboard", founder=founder):
+        try:
+            result = agent.run(founder_id=founder_id, ask=ask)
+        except ModelError as exc:
+            typer.echo(f"\nInterview failed: {exc}")
+            raise typer.Exit(code=1)
 
     typer.echo("")
     typer.echo(render_interview(result))
@@ -284,17 +380,19 @@ def research(
     """Produce a cited market dossier on TOPIC, informed by this founder's memory."""
     settings = _settings("TAVILY_API_KEY", "META_API_KEY")
 
-    store, agent = build(settings)
+    tracer = build_tracer(settings)
+    store, agent = build(settings, tracer)
     founder_id: uuid.UUID = store.ensure_founder(founder)
-    session = ResearchSession(agent=agent, store=store)
+    session = ResearchSession(agent=agent, store=store, tracer=tracer)
 
-    try:
-        result = session.run(
-            founder_id=founder_id, topic=topic, idea_title=idea, max_results=max_results
-        )
-    except (ResearchError, ModelError) as exc:
-        typer.echo(f"Research failed: {exc}")
-        raise typer.Exit(code=1)
+    with _flushing(tracer):
+        try:
+            result = session.run(
+                founder_id=founder_id, topic=topic, idea_title=idea, max_results=max_results
+            )
+        except (ResearchError, ModelError) as exc:
+            typer.echo(f"Research failed: {exc}")
+            raise typer.Exit(code=1)
 
     # What memory contributed is printed above the dossier, because a founder
     # cannot tell whether an answer used what they told the system unless the
@@ -315,26 +413,39 @@ def ideate(
         None, "--about", help="Narrow the search. Without it, your obsessions set the direction."
     ),
     max_results: int = typer.Option(8, help="How many sources to gather."),
+    labels_dir: Path | None = CALIBRATION_DIR_OPTION,
 ) -> None:
     """Propose ideas grounded in your edge and in pain someone actually reported."""
     settings = _settings(*SEARCH_AND_MODEL)
-    store, model, search = build_parts(settings)
+    tracer = build_tracer(settings)
+    store, model, search = build_parts(settings, tracer)
     founder_id: uuid.UUID = store.ensure_founder(founder)
 
     agent = Ideation(search=search, model=model, store=store)
     memory = _slice_for(store, founder_id, about or "new ideas")
 
-    try:
-        result = agent.ideate(
-            founder_id=founder_id, memory=memory, focus=about, max_results=max_results
-        )
-    except (SourcingError, ModelError) as exc:
-        _fail(exc)
+    with _traced(tracer, "founder ideate", founder=founder, about=about):
+        try:
+            result = agent.ideate(
+                founder_id=founder_id, memory=memory, focus=about, max_results=max_results
+            )
+        except (SourcingError, ModelError) as exc:
+            _fail(exc)
 
     typer.echo(render_proposals(result))
     if result.report.proposals:
         typer.echo("")
         typer.echo("`founder idea add \"<title>\" --one-liner \"...\"` keeps one of these.")
+
+    # One entry per proposal, not one per run: the rubric asks whether *this*
+    # proposal is specific to the founder, and a label covering three of them
+    # is not comparable against a judge that graded each on its own.
+    _capture(
+        "idea_non_genericity",
+        [render_proposal_for_grading(proposal) for proposal in result.report.proposals],
+        produced_by="founder ideate",
+        root=_labels_root(labels_dir),
+    )
 
 
 @app.command()
@@ -348,21 +459,25 @@ def compete(
 ) -> None:
     """Map who already exists, what they charge, and who died trying."""
     settings = _settings(*SEARCH_AND_MODEL)
-    store, model, search = build_parts(settings)
+    tracer = build_tracer(settings)
+    store, model, search = build_parts(settings, tracer)
     founder_id: uuid.UUID = store.ensure_founder(founder)
     idea = _require_idea(store, founder_id, title)
 
     agent = CompetitorAgent(search=search, model=model, store=store)
-    try:
-        result = agent.map_competition(
-            idea=idea.one_liner,
-            founder_id=founder_id,
-            memory=_slice_for(store, founder_id, idea.one_liner, idea),
-            max_results=max_results,
-            broaden=broaden,
-        )
-    except (SourcingError, ModelError) as exc:
-        _fail(exc)
+    with _traced(
+        tracer, "founder compete", founder=founder, title=title, broaden=broaden
+    ):
+        try:
+            result = agent.map_competition(
+                idea=idea.one_liner,
+                founder_id=founder_id,
+                memory=_slice_for(store, founder_id, idea.one_liner, idea),
+                max_results=max_results,
+                broaden=broaden,
+            )
+        except (SourcingError, ModelError) as exc:
+            _fail(exc)
 
     typer.echo(render_competitor_map(result))
 
@@ -374,27 +489,30 @@ def validate(
 ) -> None:
     """Turn an idea into tests that can fail, and write the kill criteria down now."""
     settings = _settings("META_API_KEY")
+    tracer = build_tracer(settings)
     store = build_store(settings)
     founder_id: uuid.UUID = store.ensure_founder(founder)
     idea = _require_idea(store, founder_id, title)
 
-    try:
-        result = Validation(model=build_model(settings)).plan(
-            idea=idea,
-            founder_id=founder_id,
-            memory=_slice_for(store, founder_id, idea.one_liner, idea),
-        )
-    except ModelError as exc:
-        _fail(exc)
+    with _traced(tracer, "founder validate", founder=founder, title=title):
+        try:
+            result = Validation(model=build_model(settings, tracer)).plan(
+                idea=idea,
+                founder_id=founder_id,
+                memory=_slice_for(store, founder_id, idea.one_liner, idea),
+            )
+        except ModelError as exc:
+            _fail(exc)
 
-    # Stored at plan time, which is the point: the bar is set by a founder who
-    # is not yet invested in the result. Spec section 4.4.
-    store.save_decision(
-        founder_id=founder_id,
-        idea_id=idea.id,
-        decision=f"kill criteria for {idea.title}: {result.plan.kill_criteria}",
-        rationale=result.plan.riskiest_assumption,
-    )
+        # Stored at plan time, which is the point: the bar is set by a founder
+        # who is not yet invested in the result. Spec section 4.4.
+        store.save_decision(
+            founder_id=founder_id,
+            idea_id=idea.id,
+            decision=f"kill criteria for {idea.title}: {result.plan.kill_criteria}",
+            rationale=result.plan.riskiest_assumption,
+        )
+
     typer.echo(render_validation(result))
     typer.echo("")
     typer.echo("Kill criteria recorded. They were written before the tests ran, on purpose.")
@@ -407,18 +525,20 @@ def plan(
 ) -> None:
     """Scope an MVP, price it, and produce dated actions with owners."""
     settings = _settings("META_API_KEY")
+    tracer = build_tracer(settings)
     store = build_store(settings)
     founder_id: uuid.UUID = store.ensure_founder(founder)
     idea = _require_idea(store, founder_id, title)
 
-    try:
-        result = Execution(model=build_model(settings)).plan(
-            idea=idea,
-            founder_id=founder_id,
-            memory=_slice_for(store, founder_id, idea.one_liner, idea),
-        )
-    except ModelError as exc:
-        _fail(exc)
+    with _traced(tracer, "founder plan", founder=founder, title=title):
+        try:
+            result = Execution(model=build_model(settings, tracer)).plan(
+                idea=idea,
+                founder_id=founder_id,
+                memory=_slice_for(store, founder_id, idea.one_liner, idea),
+            )
+        except ModelError as exc:
+            _fail(exc)
 
     typer.echo(render_execution(result))
 
@@ -428,26 +548,40 @@ def critique(
     title: str = typer.Argument(..., help="Which idea to argue against."),
     founder: str = FOUNDER_OPTION,
     max_results: int = typer.Option(6, help="How many sources to gather."),
+    labels_dir: Path | None = CALIBRATION_DIR_OPTION,
 ) -> None:
     """Argue the idea is bad. The Critic never sees your profile or your enthusiasm."""
     settings = _settings(*SEARCH_AND_MODEL)
-    store, model, search = build_parts(settings)
+    tracer = build_tracer(settings)
+    store, model, search = build_parts(settings, tracer)
     founder_id: uuid.UUID = store.ensure_founder(founder)
     idea = _require_idea(store, founder_id, title)
 
     agent = Critic(search=search, model=model, store=store)
-    try:
-        result = agent.critique(
-            idea=idea,
-            founder_id=founder_id,
-            memory=_slice_for(store, founder_id, idea.one_liner, idea),
-            max_results=max_results,
-        )
-    except ModelError as exc:
-        _fail(exc)
+    with _traced(tracer, "founder critique", founder=founder, title=title) as span:
+        try:
+            result = agent.critique(
+                idea=idea,
+                founder_id=founder_id,
+                memory=_slice_for(store, founder_id, idea.one_liner, idea),
+                max_results=max_results,
+            )
+        except ModelError as exc:
+            _fail(exc)
+        span.update(output={"verdict": result.critique.verdict.value})
 
     typer.echo(render_critique(result))
     _echo_kill_hint(result, idea)
+
+    # The whole critique, unlike Ideation's proposals: the rubric asks whether
+    # the flaws follow from this idea's own mechanics, and a single flaw read
+    # apart from the ones beside it cannot answer that.
+    _capture(
+        "critique_substance",
+        [render_critique(result)],
+        produced_by="founder critique",
+        root=_labels_root(labels_dir),
+    )
 
 
 @app.command()
@@ -465,18 +599,21 @@ def scout(
     answer rather than a failed run.
     """
     settings = _settings(*SEARCH_AND_MODEL)
-    store, model, search = build_parts(settings)
+    tracer = build_tracer(settings)
+    store, model, search = build_parts(settings, tracer)
     founder_id: uuid.UUID = store.ensure_founder(founder)
 
     run = ScoutRun(
         scout=SignalScout(search=search, model=model, store=store),
         store=store,
         per_query=per_query,
+        tracer=tracer,
     )
-    try:
-        result = run.run(founder_id=founder_id)
-    except (SourcingError, ModelError) as exc:
-        _fail(exc)
+    with _flushing(tracer):
+        try:
+            result = run.run(founder_id=founder_id)
+        except (SourcingError, ModelError) as exc:
+            _fail(exc)
 
     typer.echo(render_digest(result))
 
@@ -490,21 +627,24 @@ def run(
 ) -> None:
     """Research an idea, then argue against what the research found."""
     settings = _settings(*SEARCH_AND_MODEL)
-    store, model, search = build_parts(settings)
+    tracer = build_tracer(settings)
+    store, model, search = build_parts(settings, tracer)
     founder_id: uuid.UUID = store.ensure_founder(founder)
 
     pipeline = IdeaRun(
         researcher=MarketResearch(search=search, model=model, store=store),
         critic=Critic(search=search, model=model, store=store),
         store=store,
+        tracer=tracer,
     )
 
-    try:
-        result = pipeline.run(
-            founder_id=founder_id, title=title, one_liner=one_liner, max_results=max_results
-        )
-    except (ResearchError, ModelError) as exc:
-        _fail(exc)
+    with _flushing(tracer):
+        try:
+            result = pipeline.run(
+                founder_id=founder_id, title=title, one_liner=one_liner, max_results=max_results
+            )
+        except (ResearchError, ModelError) as exc:
+            _fail(exc)
 
     if not result.memory_before.is_empty:
         typer.echo(result.memory_before.render())
@@ -518,6 +658,160 @@ def run(
     typer.echo("")
     typer.echo(render_critique(result.critique))
     _echo_kill_hint(result.critique, result.idea)
+
+
+def _require_rubric(name: str):
+    """Find a rubric by name, or exit naming the ones that exist.
+
+    Labels filed under a misspelled rubric would sit in a file nothing reads,
+    and the judge would look uncalibrated forever with no sign of why.
+    """
+    rubric = RUBRICS.get(name)
+    if rubric is None:
+        typer.echo(f"No rubric called {name!r}. There are: {', '.join(sorted(RUBRICS))}.")
+        raise typer.Exit(code=1)
+    return rubric
+
+
+@app.command()
+def label(
+    rubric_name: str = typer.Argument(..., metavar="RUBRIC", help="Which rubric to label for."),
+    limit: int = typer.Option(0, help="Stop after this many. 0 labels everything waiting."),
+    labels_dir: Path | None = CALIBRATION_DIR_OPTION,
+) -> None:
+    """Hand-label collected outputs, so tier 4 can eventually report a number.
+
+    No model runs and no key is needed: this is a person reading outputs and
+    saying what they are. Every answer is written before the next question is
+    asked, so stopping at the fourth output keeps the first three — the same
+    bargain the onboarding interview strikes, because a sitting that must be
+    finished or wasted is a sitting nobody starts.
+    """
+    rubric = _require_rubric(rubric_name)
+    root = _labels_root(labels_dir)
+    book = LabelBook.load(rubric.name, root)
+
+    waiting = book.unlabelled[: limit or None]
+    if not waiting:
+        typer.echo(
+            f"Nothing waiting for {rubric.name}. "
+            f"Outputs are collected by the commands that produce them — "
+            f"`founder ideate` and `founder critique`."
+        )
+        return
+
+    typer.echo(rubric.question)
+    typer.echo("")
+    for label_option in rubric.labels:
+        typer.echo(f"  {label_option.value} — {label_option.meaning}")
+    typer.echo("")
+    typer.echo("Choose the label that fits, not the kind one. Ctrl-D stops and keeps what is filed.")
+
+    filed = 0
+    for position, entry in enumerate(waiting, start=1):
+        typer.echo("")
+        typer.echo("─" * 60)
+        typer.echo(entry.output)
+        typer.echo("─" * 60)
+        try:
+            answer = typer.prompt(
+                f"[{position}/{len(waiting)}] {'/'.join(rubric.values)}", prompt_suffix=" "
+            )
+        except (typer.Abort, EOFError):
+            # Ctrl-C or Ctrl-D. Everything answered so far is already on disk.
+            typer.echo("")
+            break
+
+        try:
+            book = book.label(entry.output, answer.strip(), scale=rubric.values)
+        except LabelError as exc:
+            # The output stays in the queue and the session moves on. Looping
+            # until a valid answer arrives would trap anyone who cannot decide
+            # between two labels, and undecided is a real state — the entry is
+            # still there next time.
+            typer.echo(f"  skipped: {exc}")
+            continue
+
+        book.save(root)
+        filed += 1
+
+    typer.echo("")
+    typer.echo(
+        f"{filed} filed; {len(book.labelled)} of {MINIMUM_HAND_LABELS} needed for {rubric.name}."
+    )
+    if len(book.labelled) >= MINIMUM_HAND_LABELS:
+        typer.echo(f"Enough to measure: `founder calibrate {rubric.name}`.")
+
+
+@app.command()
+def calibrate(
+    rubric_name: str = typer.Argument(..., metavar="RUBRIC", help="Which rubric to measure."),
+    labels_dir: Path | None = CALIBRATION_DIR_OPTION,
+) -> None:
+    """Run the judge over the hand-labelled corpus and record how often it agreed.
+
+    Costs one model call per labelled output, which is why it is a command
+    rather than something that happens on every score. The result is stored
+    with a fingerprint of the judge behind it, so editing the rubric or moving
+    the model retires the number instead of silently keeping it.
+    """
+    # The corpus is checked before the key is demanded: a misspelled rubric
+    # and an unlabelled one both end this command without a model call, and
+    # being asked for a key first hides which of the two went wrong.
+    rubric = _require_rubric(rubric_name)
+    root = _labels_root(labels_dir)
+    book = LabelBook.load(rubric.name, root)
+
+    if not book.samples:
+        typer.echo(
+            f"No hand labels for {rubric.name} yet, and there is nothing to measure without "
+            f"them. `founder label {rubric.name}`"
+        )
+        raise typer.Exit(code=1)
+
+    settings = _settings("META_API_KEY")
+    graded_lane = GRADED_LANE[rubric.name]
+    tracer = build_tracer(settings)
+    judge = Judge(model=build_model(settings, tracer))
+    with _traced(tracer, "founder calibrate", rubric=rubric.name, samples=len(book.samples)):
+        try:
+            calibration = judge.calibrate(rubric, book.samples, graded_lane=graded_lane)
+        except ModelError as exc:
+            _fail(exc)
+
+    book.measured(
+        Measurement(
+            pairs=calibration.pairs,
+            judge=judge_fingerprint(rubric, graded_lane),
+            measured_at=datetime.now(timezone.utc),
+        )
+    ).save(root)
+
+    typer.echo(
+        f"{rubric.name}: the judge agreed with a human on "
+        f"{len(calibration.pairs) - len(calibration.disagreements)} of {len(calibration.pairs)} "
+        f"outputs ({calibration.agreement:.0%})."
+    )
+    if calibration.is_trusted:
+        typer.echo("Trusted: tier-4 scores for this rubric now report a number.")
+    else:
+        typer.echo(f"Not trusted — it {calibration.why_untrusted()}.")
+
+    if calibration.disagreements:
+        typer.echo("")
+        typer.echo("WHERE IT DISAGREED (human, then judge) — this is what the wording gets fixed from")
+        for hand, judged in calibration.disagreements:
+            typer.echo(f"  you said {hand}, it said {judged}")
+
+
+@app.command()
+def calibration(labels_dir: Path | None = CALIBRATION_DIR_OPTION) -> None:
+    """Show how far each rubric is from being allowed to report a number.
+
+    Reads files only — no model, no database — so it answers "how much
+    labelling is left" without costing anything to ask.
+    """
+    typer.echo(render_calibration_status(books(_labels_root(labels_dir)), fingerprints()))
 
 
 def _echo_kill_hint(result, idea: Idea) -> None:

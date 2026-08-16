@@ -9,6 +9,8 @@ import hashlib
 from dataclasses import dataclass
 from typing import Protocol
 
+from founder.telemetry import NullTracer, Tracer
+
 TAVILY_SEARCH_URL = "https://api.tavily.com/search"
 
 
@@ -75,19 +77,29 @@ class RequestsTransport:
 
 
 class TavilySearch:
-    def __init__(self, api_key: str, transport: Transport):
+    def __init__(self, api_key: str, transport: Transport, tracer: Tracer | None = None):
         self._api_key = api_key
         self._transport = transport
+        self._tracer = tracer or NullTracer()
 
     def search(self, query: str, *, max_results: int = 5) -> list[SearchResult]:
-        payload = self._transport.post(
-            TAVILY_SEARCH_URL,
-            json={"query": query, "max_results": max_results},
-            # Header auth, not the legacy body `api_key`: the key then never
-            # lands in a logged or cached request payload.
-            headers={
-                "Authorization": f"Bearer {self._api_key}",
-                "Content-Type": "application/json",
-            },
-        )
-        return parse_tavily_response(payload)
+        # The query and the count, never the headers. Spec section 8 names the
+        # tool layer as the likeliest source of trouble, so it is worth seeing
+        # in a trace — but a trace is stored, browsed and shared, and a key
+        # that rides along in one has been published to everyone with access.
+        with self._tracer.step(
+            "tavily search", input={"query": query, "max_results": max_results}
+        ) as step:
+            payload = self._transport.post(
+                TAVILY_SEARCH_URL,
+                json={"query": query, "max_results": max_results},
+                # Header auth, not the legacy body `api_key`: the key then never
+                # lands in a logged or cached request payload.
+                headers={
+                    "Authorization": f"Bearer {self._api_key}",
+                    "Content-Type": "application/json",
+                },
+            )
+            results = parse_tavily_response(payload)
+            step.update(output={"results": len(results)})
+            return results

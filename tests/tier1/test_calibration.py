@@ -65,6 +65,21 @@ def test_the_outputs_the_judge_got_wrong_are_kept():
     assert calibration.disagreements == [("generic", "specific")]
 
 
+def test_a_calibration_marked_stale_is_not_trusted_however_well_it_agreed():
+    # Set by labels.py when a stored measurement turns out to describe a judge
+    # that is no longer the one running. Perfect agreement about a model
+    # nobody calls is not a reason to believe the model they do call.
+    stale = Calibration.over(
+        "idea_non_genericity",
+        pairs(MINIMUM_HAND_LABELS, 0),
+        stale_reason="the judge moved",
+    )
+
+    assert stale.agreement == 1.0
+    assert not stale.is_trusted
+    assert stale.why_untrusted() == "the judge moved"
+
+
 def test_a_score_from_a_trusted_judge_reports_its_number():
     score = RubricScore(rubric="idea_non_genericity", passed=6, judged=10, calibration=a_calibration())
 

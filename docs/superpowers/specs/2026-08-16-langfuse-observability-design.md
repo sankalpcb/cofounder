@@ -118,17 +118,24 @@ that exists on paper only.
 
 ```
 run: idea run                        user=me  session=<idea uuid>
-├─ step: assemble slice (before)
+├─ step: assemble slice              when=before
 ├─ step: research                    input={topic}
 │  ├─ step: tavily search            output={results: 8}
-│  ├─ generation: mine page          tier=cheap    (×N)
-│  └─ generation: synthesise dossier tier=strong
-├─ step: file evidence               output={written: 6}
-├─ step: assemble slice (at critique)
+│  ├─ generation: MinedPassages      tier=cheap    (×N)
+│  └─ generation: ResearchDossier    tier=strong
+├─ step: file evidence               output={evidence_written: 6}
+├─ step: assemble slice              when=at critique
 ├─ step: critique
-│  └─ generation: critique           tier=strong  lane=contrarian
-└─ step: record verdict              output={verdict: pivot}
+│  └─ generation: Critique           tier=strong  lane=contrarian
+└─ step: record verdict
 ```
+
+**Generations are named for the schema they asked for.** ``ModelClient`` is
+the layer that opens them and it does not know which agent called it; asking
+every agent to say so would put a tracer in twelve signatures to buy a nicer
+label. The schema name is what that layer honestly knows, and it is
+informative — ``ResearchDossier`` and ``Critique`` say what the call was for.
+The step above each generation supplies the rest.
 
 **Identity.** `user_id` is the founder handle. `session_id` is the active
 idea's uuid, so re-running an idea weeks later lands beside the original run
@@ -255,6 +262,17 @@ The upstream file marks its secrets `CHANGEME`. They get dev-local values with
 a comment stating they must change if the stack is ever reachable beyond
 localhost.
 
+**Every internal value is written literally, not as `${VAR:-default}`.** This
+is a deliberate departure from upstream and it is not cosmetic. Compose
+substitutes variables from the project's `.env`, and this repo's `.env` defines
+`DATABASE_URL` as the founder pgvector database — so upstream's
+`${DATABASE_URL:-postgresql://postgres:postgres@postgres:5432/postgres}` would
+have pointed Langfuse's own metadata store at our application database. The
+same trap sits on `POSTGRES_USER`, `POSTGRES_PASSWORD` and `POSTGRES_DB`.
+Literals cannot collide with anything. `docker compose -f
+docker-compose.langfuse.yml config` is the check: `DATABASE_URL` must resolve
+to Langfuse's Postgres, never to port 5434.
+
 ---
 
 ## 9. Testing
@@ -271,10 +289,23 @@ A `RecordingTracer` double in `tests/conftest.py` captures
 | | A truncated reply emits two, the second marked `retry: truncated`. |
 | | A `ModelError` still propagates — tracing does not swallow failures. |
 | `tier1/test_pipeline.py` | An idea run emits the expected step names, in order, nested under one run span. |
-| `tier1/test_telemetry.py` | **The guard test:** a tracer whose every method raises still lets `IdeaRun.run()` complete and return its result unchanged. |
+| `tier1/test_session.py`, `tier1/test_scheduled.py` | The same for a research session and a scout sweep, including what each files itself under. |
+| `tier2/test_search_tool.py` | A search is a step carrying the query and the result count — and never the key. |
+| `tier1/test_cli_specialists.py` | A command flushes on the way out, including when it failed. |
+| `tier1/test_telemetry.py` | **The guard tests:** a backend that raises at every call still lets the caller finish; the failure is reported once and the backend is not called again. |
 
-No live Langfuse test. The recording double covers the span tree, which is the
-part we author; the wire protocol is the vendor's.
+**The guard lives in the adapter, not at the call sites.** An earlier draft of
+this section proposed a generic broken-tracer double and a test that
+``IdeaRun.run()`` survives it. That would have pushed a try/except into every
+call site to defend against a failure mode only one implementation can have.
+The adapter is where the SDK is touched, so it is where the guard belongs, and
+the double is an exploding *backend* rather than an exploding tracer.
+
+The backend client is injected exactly as litellm is injected into
+``ModelClient``, so the mapping and the failure behaviour are tested with no
+SDK installed and nothing on the network. There is no live Langfuse test: the
+double covers the span tree, which is the part we author, and the wire protocol
+is the vendor's.
 
 ---
 

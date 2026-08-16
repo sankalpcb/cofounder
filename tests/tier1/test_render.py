@@ -308,3 +308,35 @@ def test_a_quiet_week_reports_what_it_read_rather_than_printing_nothing():
     assert "sausage roll" in output
     assert "below the 0.60 bar" in output
 
+
+def test_a_map_whose_entries_were_all_dropped_is_not_blamed_on_the_search():
+    # The live failure: the model was handed a page naming three companies and
+    # returned two that were not on it. Both were dropped, the map came out
+    # empty, and the founder was told to broaden the search — advice that
+    # cannot help, because the search had already returned the right page.
+    from founder.agents.competitor import CompetitorResult
+    from founder.agents.contracts import CompetitorMap
+    from founder.orchestrator.render import render_competitor_map
+
+    result = CompetitorResult(
+        map=CompetitorMap(
+            findings=[],
+            sources=[SOURCE_ONE],
+            confidence=0.5,
+            competitors=[],
+            graveyard=[],
+            moat_assessment="nothing obvious",
+        ),
+        dropped_entries=["Transit", "Acme Corp"],
+    )
+
+    output = render_competitor_map(result)
+
+    # Still the loudest thing on screen. An empty map quietly rendered as an
+    # empty map is the "open field" reading, which is the most expensive wrong
+    # conclusion here — dropping the banner would be a worse bug than pointing
+    # it at the wrong culprit.
+    banner = output.splitlines()[0]
+    assert "MISREAD" in banner
+    assert "--broaden" not in output
+    assert "Transit" in output

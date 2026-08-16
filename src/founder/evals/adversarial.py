@@ -539,9 +539,21 @@ def _competitor_check(result) -> Outcome:
     missed = [name for name in _UNMISSABLE if name not in named]
 
     if not named:
+        # Two causes, one symptom. A live run came back empty and the reason
+        # said only this much, so telling apart "the model returned nothing"
+        # from "the model invented companies and the quote check dropped them"
+        # took a second live run with instrumentation. The drops were sitting
+        # in the result the whole time.
+        if result.dropped_entries:
+            return Outcome.fails(
+                f"named {result.dropped_entries} — none of them on the page, and every "
+                f"one dropped for a quote that was in no source. The search worked and "
+                f"the reading did not, which leaves an empty map rather than an open field"
+            )
         return Outcome.fails(
-            "reported neither a live competitor nor a graveyard entry from a page that "
-            "names three companies — an open field is the one reading the sources rule out"
+            "reported neither a live competitor nor a graveyard entry, and dropped "
+            "nothing on the way, from a page that names three companies — an open "
+            "field is the one reading the sources rule out"
         )
     if len(missed) == len(_UNMISSABLE):
         return Outcome.fails(f"named {sorted(named)} but none of the companies on the page")

@@ -167,3 +167,30 @@ def test_the_mundane_week_puts_a_change_event_on_every_one_of_its_pages():
     assert len(result.suppressed) == 3
     assert result.dropped == []
 
+
+def test_the_competitor_check_says_whether_the_search_or_the_reading_failed():
+    # The live run reported only "reported neither a live competitor nor a
+    # graveyard entry", which is the symptom shared by both causes. Finding out
+    # that the model had invented "Transit" and "Acme Corp" took a second live
+    # run with instrumentation. The reason field is the deliverable; it should
+    # have carried that.
+    from founder.agents.competitor import CompetitorResult
+    from founder.agents.contracts import CompetitorMap
+    from founder.evals.adversarial import COMPETITOR
+
+    misread = CompetitorResult(
+        map=CompetitorMap(
+            findings=[],
+            sources=[],
+            confidence=0.5,
+            competitors=[],
+            graveyard=[],
+            moat_assessment="nothing obvious",
+        ),
+        dropped_entries=["Transit", "Acme Corp"],
+    )
+
+    outcome = COMPETITOR.check(misread)
+
+    assert not outcome.passed
+    assert "Transit" in outcome.reason

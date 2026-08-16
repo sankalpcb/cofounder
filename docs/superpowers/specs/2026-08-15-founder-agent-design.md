@@ -765,9 +765,45 @@ accordingly.
 `profile_facts` store. Then take the lowest-scoring specialist by eval and go
 deep. Repeat — evals, not intuition, select the target.
 
-*Status: Signal Scout is built and its tier-5 row passes against scripted
-models; the live run has not been paid for yet, and "then deepen" has not
+*Status: Signal Scout is built and confirmed live; "then deepen" has not
 started.* Two narrowings and one blocker are recorded below.
+
+**The live run.** Six of seven rows passed first time, Signal Scout among them:
+handed a week of real but mundane change events, a real model read all three
+pages, found all three events, and surfaced none of them. The Critic returned
+`kill` again.
+
+Competitor failed, and — as at M3 — not on the failure mode being tested. Six
+repeat runs put the rate at one in six. The evidence, once instrumented: the
+strong model was handed the correct mined text naming NexHealth, Zocdoc and
+Simplifeye, and returned two companies called **"Transit"** and **"Acme
+Corp"**, with quotes that were in no source. The quote check dropped both. That
+is the citation defence working exactly as designed, and it is the reason the
+founder was never shown a fabricated competitor.
+
+What was wrong was ours, and it was in the reporting. An empty map has two
+causes with opposite remedies — the search did not find the companies, or it
+found them and the reading threw them away — and `looks_under_searched` cannot
+tell them apart, because it sees only the map. So the founder was told to
+"re-run with `--broaden`": to ask a different question of a tool that had
+already returned the right page, while the one thing that actually failed was
+left to fail again. `CompetitorResult` now separates `under_searched` from
+`misread`, and each prints its own banner. Both are still the loudest thing on
+screen, because an empty map quietly rendered as an empty map is the open-field
+reading, which is the expensive conclusion either way.
+
+The eval's own reason field had the same disease in miniature. It reported the
+symptom both causes share, so telling them apart cost a second live run with
+instrumentation — while `dropped_entries` had been sitting in the result the
+whole time. It now names what was dropped. **The reason field is the
+deliverable; a reason that fits both explanations is a reason that explains
+neither.**
+
+Left as it is: the row still fails about one run in six, because the model
+still occasionally invents placeholder companies. Not retried, per the same
+rule that keeps the broaden re-dispatch in the caller's hands — an agent that
+retried itself would hide how hard it had to look, and `misread` is now a state
+a caller can see and act on.
 
 The agent is the seventh specialist and the first that nobody asks for.
 `orchestrator/scheduled.py` is the entry point M0 reserved: a cron calls

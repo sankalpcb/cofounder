@@ -198,12 +198,24 @@ def render_competitor_map(result: CompetitorResult) -> str:
     numbers, source_lines = _numbered_sources(competitors)
     lines: list[str] = []
 
+    # Either way this is the loudest thing on screen, because the alternative
+    # reading — an open field — is the most expensive wrong conclusion here.
+    # Which of the two is printed matters as much as printing one: they have
+    # opposite remedies, and a live run spent a founder's attention on the
+    # wrong one.
     if result.under_searched:
-        # The loudest thing on screen, because the alternative reading — an
-        # open field — is the most expensive wrong conclusion here.
         lines += [
             "UNDER-SEARCHED — no live competitors and no graveyard.",
             "  That is almost never a real finding. Re-run with --broaden before believing it.",
+            "",
+        ]
+    elif result.misread:
+        lines += [
+            f"MISREAD — {len(result.dropped_entries)} companies were named and none "
+            f"survived its own quote.",
+            "  The search found pages; the reading of them failed, so this is an empty",
+            "  map rather than an empty field. Re-run as-is — broadening the search",
+            "  would ask a different question of a tool that already answered.",
             "",
         ]
 

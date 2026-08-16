@@ -111,7 +111,27 @@ class CompetitorResult:
 
     @property
     def under_searched(self) -> bool:
-        return self.map.looks_under_searched
+        """Nobody alive, nobody dead, and nothing lost getting here.
+
+        The qualifier is the whole point, and a live tier-5 run is what added
+        it. An empty map has two causes that call for opposite responses: the
+        search did not find the companies, or it found them and the reading
+        threw them away. Reporting both as under-searched sends the founder to
+        broaden a search that already returned the right page.
+        """
+        return self.map.looks_under_searched and not self.dropped_entries
+
+    @property
+    def misread(self) -> bool:
+        """The sources named companies, and not one survived its own quote.
+
+        The failure the model actually commits: handed a page naming three
+        companies, it returned two that were not on it, with quotes that were
+        in no source. The quote check dropped both — working exactly as
+        designed — and left a map that is empty for a reason no amount of
+        searching will fix.
+        """
+        return self.map.looks_under_searched and bool(self.dropped_entries)
 
 
 SYSTEM_PROMPT = """You are mapping the competitive landscape for an idea, from \

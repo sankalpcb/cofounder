@@ -4,11 +4,13 @@ import pytest
 
 from founder.agents.competitor import (
     CompetitorAgent,
+    CompetitorResult,
     DraftCompetitor,
     DraftCompetitorMap,
     DraftGraveyardEntry,
     competitor_query,
 )
+from founder.agents.contracts import CompetitorMap
 from founder.agents.sourcing import DraftCitation, Extract
 from founder.memory.store import InMemoryStore
 from founder.models import Tier
@@ -236,9 +238,14 @@ def test_live_competitors_alone_are_not_under_searched():
     assert not result.under_searched
 
 
-def test_an_entry_dropped_for_a_bad_quote_can_leave_the_run_under_searched():
+def test_an_entry_dropped_for_a_bad_quote_never_leaves_the_run_looking_complete():
     # The map is judged on what survived verification, not on what the model
-    # claimed. Otherwise two fabricated competitors would mask a failed search.
+    # claimed. Otherwise a fabricated competitor would mask an empty result.
+    #
+    # Which flag it raises changed after a live run: this is a reading failure,
+    # not a search failure, and calling it under-searched sent the founder to
+    # broaden a search that had already returned the right page. What must not
+    # change is that the run is flagged at all.
     draft = a_draft(
         competitors=[
             DraftCompetitor(
@@ -254,7 +261,9 @@ def test_an_entry_dropped_for_a_bad_quote_can_leave_the_run_under_searched():
         idea="dental booking", founder_id=uuid.uuid4()
     )
 
-    assert result.under_searched
+    assert not result.map.competitors, "a dropped entry must never count as a competitor"
+    assert result.misread
+    assert result.under_searched or result.misread, "an empty map is never reported as a map"
 
 
 # -- re-dispatch asks a different question ----------------------------------
@@ -279,3 +288,29 @@ def test_the_schema_tells_the_model_why_the_graveyard_is_required():
     described = DraftCompetitorMap.model_json_schema()["properties"]["graveyard"]["description"]
 
     assert "search failed" in described
+
+
+def test_a_map_emptied_by_dropped_entries_is_not_reported_as_under_searched():
+    # Found by a live tier-5 run. The model was handed a page naming NexHealth,
+    # Zocdoc and Simplifeye, and returned "Transit" and "Acme Corp" with quotes
+    # that were in no source. The quote check dropped both, correctly, and the
+    # map came out empty — at which point the system called it under-searched
+    # and told the founder to broaden the search.
+    #
+    # The search was not the problem. It returned the right page. Broadening it
+    # asks a different question of a tool that already answered correctly, and
+    # the one thing that went wrong — the reading — is left to happen again.
+    result = CompetitorResult(
+        map=CompetitorMap(
+            findings=[],
+            sources=[],
+            confidence=0.5,
+            competitors=[],
+            graveyard=[],
+            moat_assessment="nothing obvious",
+        ),
+        dropped_entries=["Transit", "Acme Corp"],
+    )
+
+    assert not result.under_searched
+    assert result.misread

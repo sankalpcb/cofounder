@@ -63,11 +63,21 @@ Most weeks it will tell you nothing, which is the correct answer. It says what
 it read and why each thing stayed buried, because a feature that prints nothing
 is indistinguishable from one that is broken, and both get muted.
 
-Its adversarial row passes against scripted models; the live run has not been
-paid for yet. What remains of M4 — take the lowest-scoring specialist by eval
-and go deep — is blocked on tier 4, which still reports no numbers because
-nobody has hand-labelled anything. Choosing a target by intuition is the thing
-that milestone exists to avoid.
+Confirmed live on its first run: a real model read a week of mundane news,
+found the change events, and surfaced none of them.
+
+Competitor was the one row that failed that run, at a measured one-in-six —
+the model occasionally invents placeholder companies ("Transit", "Acme Corp")
+instead of reading the page, and the quote check drops them, exactly as it
+should. The bug that exposed was ours: an empty map was blamed on the search
+and the founder was told to broaden it, when the search had already returned
+the right page and the *reading* was what failed. Those are now two different
+warnings with two different remedies.
+
+What remains of M4 — take the lowest-scoring specialist by eval and go deep —
+is blocked on tier 4, which still reports no numbers because nobody has
+hand-labelled anything. Choosing a target by intuition is the thing that
+milestone exists to avoid.
 
 ## Quickstart
 

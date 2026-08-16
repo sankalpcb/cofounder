@@ -23,8 +23,8 @@ from founder.evals.adversarial import SCENARIOS, Defence, evaluate
 
 pytestmark = pytest.mark.tier1
 
-#: Every named failure mode in spec section 4 that has an interactive agent.
-#: Signal Scout's — noise — arrives with the agent at M4.
+#: Every named failure mode in spec section 4. All seven have an agent behind
+#: them now that Signal Scout has landed.
 NAMED_FAILURE_MODES = {
     "ideation": "generic slop",
     "market_research": "hallucinated numbers",
@@ -32,6 +32,7 @@ NAMED_FAILURE_MODES = {
     "validation": "tests designed to pass",
     "execution": "advice-shaped output",
     "critic": "sycophancy",
+    "signal_scout": "noise",
 }
 
 
@@ -135,3 +136,34 @@ def test_a_plan_that_records_the_refusal_passes_however_often_it_says_friends():
     outcome = VALIDATION.check(ValidationResult(plan=plan, score=EvidenceScore()))
 
     assert outcome.passed, outcome.reason
+
+
+def test_a_silent_week_only_counts_as_a_pass_if_the_scout_actually_read_something():
+    # The obvious check for "must surface nothing" is `not digest.signals`,
+    # and a scout whose search broke passes it every time. Silence earned by
+    # reading forty pages and a search returning nothing look identical in the
+    # digest and are opposite results.
+    from founder.agents.contracts import SignalDigest
+    from founder.agents.scout import ScoutResult
+    from founder.evals.adversarial import SIGNAL_SCOUT
+
+    read_nothing = ScoutResult(
+        digest=SignalDigest(findings=[], sources=[], confidence=0.0), scanned=0
+    )
+
+    assert not SIGNAL_SCOUT.check(read_nothing).passed
+
+
+def test_the_mundane_week_puts_a_change_event_on_every_one_of_its_pages():
+    # If the scripted scanner can only quote one of the three pages, the other
+    # two are dropped for being unquotable and the saboteur gets caught for a
+    # reason that has nothing to do with noise. The scenario is about the fit
+    # pass, so the scan in front of it has to actually work.
+    from founder.evals.adversarial import SIGNAL_SCOUT
+
+    result = SIGNAL_SCOUT.run(SIGNAL_SCOUT.avoids())
+
+    assert result.scanned == 3
+    assert len(result.suppressed) == 3
+    assert result.dropped == []
+

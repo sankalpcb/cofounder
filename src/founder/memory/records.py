@@ -23,7 +23,7 @@ from pydantic import BaseModel, Field, model_validator
 # The report vocabulary and the stored vocabulary are the same vocabulary.
 # Two enums with the same members would drift the first time one gained a
 # value, and the drift would show up as evidence that fails to round-trip.
-from founder.agents.contracts import Direction, Strength
+from founder.agents.contracts import Direction, SignalKind, Strength
 
 
 class RuleViolation(Exception):
@@ -195,17 +195,9 @@ class ConversationTurn(BaseModel):
     created_at: datetime
 
 
-class SignalKind(str, Enum):
-    REGULATORY = "regulatory"
-    PLATFORM = "platform"
-    COST_CURVE = "cost_curve"
-    INCUMBENT_FAILURE = "incumbent_failure"
-    CONSOLIDATION = "consolidation"
-    DEMAND_SPIKE = "demand_spike"
-    CAPITAL = "capital"
-
-
 class SignalStatus(str, Enum):
+    """Where a detected signal got to. Only ``surfaced`` reached the founder."""
+
     DETECTED = "detected"
     SUPPRESSED = "suppressed"
     SURFACED = "surfaced"
@@ -214,9 +206,10 @@ class SignalStatus(str, Enum):
 class Signal(BaseModel):
     """A change event Signal Scout found. Scored, stored, rarely surfaced.
 
-    The store lands in M1 with the rest of memory; the agent that fills it is
-    M4. Building the table and its dedup now costs nothing and means the M4
-    agent is written against a store that already works.
+    Most rows here were never shown to anybody, and that is the design rather
+    than waste: a suppressed signal is how the system remembers it has already
+    considered an event and decided against it. Without those rows the same
+    mundane news is re-scored every week.
     """
 
     id: uuid.UUID

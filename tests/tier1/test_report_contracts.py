@@ -1,14 +1,21 @@
 import uuid
+from datetime import datetime, timezone
 
 import pytest
 from pydantic import ValidationError
 
 from founder.agents.contracts import (
+    WEEKLY_SIGNAL_CEILING,
     Citation,
     DerivationInput,
     Derivation,
     Finding,
+    FoundersEdge,
     MarketSize,
+    SignalDigest,
+    SignalKind,
+    Source,
+    SurfacedSignal,
 )
 
 pytestmark = pytest.mark.tier1
@@ -84,3 +91,74 @@ def test_a_range_running_backwards_is_rejected():
 
 def test_a_range_with_distinct_bounds_is_still_fine():
     assert MarketSize(low=1e8, high=4e8, uncertainty="no public data").is_estimate_only
+
+
+# --------------------------------------------------------------------------
+# Signal Scout — spec section 4.7. The failure mode is noise, and two of the
+# four defences against it are things a type can refuse to express.
+# --------------------------------------------------------------------------
+
+
+def a_source() -> Source:
+    return Source(
+        id=uuid.uuid4(),
+        url="https://example.com/rule-change",
+        fetched_at=datetime(2026, 8, 16, tzinfo=timezone.utc),
+    )
+
+
+def a_signal(source: Source, *, summary: str = "the filing deadline moved to January") -> SurfacedSignal:
+    return SurfacedSignal(
+        kind=SignalKind.REGULATORY,
+        summary=summary,
+        why_now="the rule takes effect in ninety days",
+        why_you=FoundersEdge(
+            fact_id=uuid.uuid4(),
+            fact_value="built compliance tooling for two dental groups",
+            why="they have shipped exactly this filing before",
+        ),
+        citation=Citation(source_id=source.id, quote="the filing deadline moves to January"),
+        fit_score=0.8,
+    )
+
+
+def test_a_surfaced_signal_without_a_pointer_at_a_founder_fact_is_rejected():
+    # Spec section 4.7: every surfaced signal states why you, citing a
+    # specific profile_facts.id. No fit justification, no surface — and the
+    # cheapest way to enforce that is to make the alternative unbuildable.
+    with pytest.raises(ValidationError):
+        SurfacedSignal(
+            kind=SignalKind.REGULATORY,
+            summary="the filing deadline moved to January",
+            why_now="the rule takes effect in ninety days",
+            citation=a_citation(),
+            fit_score=0.8,
+        )
+
+
+def test_a_digest_carrying_more_signals_than_the_weekly_ceiling_is_rejected():
+    # The ceiling is the first defence against noise, and a ceiling that can be
+    # exceeded by whatever the model felt strongly about is not one.
+    source = a_source()
+    too_many = [a_signal(source, summary=f"event {n}") for n in range(WEEKLY_SIGNAL_CEILING + 1)]
+
+    with pytest.raises(ValidationError, match="ceiling"):
+        SignalDigest(findings=[], sources=[source], confidence=0.5, signals=too_many)
+
+
+def test_a_digest_with_no_signals_at_all_is_valid():
+    # A silent week is a correct outcome, not an empty result to be apologised
+    # for. Spec section 4.7.
+    digest = SignalDigest(findings=[], sources=[], confidence=0.2)
+
+    assert digest.signals == []
+
+
+def test_a_signal_citing_a_source_the_digest_does_not_carry_is_rejected():
+    with pytest.raises(ValidationError, match="citations reference ids"):
+        SignalDigest(
+            findings=[],
+            sources=[a_source()],
+            confidence=0.5,
+            signals=[a_signal(a_source())],
+        )

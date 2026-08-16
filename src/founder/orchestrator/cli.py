@@ -16,6 +16,7 @@ from founder.agents.execution import Execution
 from founder.agents.ideation import Ideation
 from founder.agents.onboarding import DEFAULT_MAX_QUESTIONS, Abandoned, Onboarding
 from founder.agents.research import MarketResearch, ResearchError
+from founder.agents.scout import SignalScout
 from founder.agents.contracts import Verdict
 from founder.agents.sourcing import SourcingError
 from founder.agents.validation import Validation
@@ -29,6 +30,7 @@ from founder.orchestrator.pipeline import IdeaRun
 from founder.orchestrator.render import (
     render_competitor_map,
     render_critique,
+    render_digest,
     render_dossier,
     render_execution,
     render_ideas,
@@ -37,6 +39,7 @@ from founder.orchestrator.render import (
     render_proposals,
     render_validation,
 )
+from founder.orchestrator.scheduled import DEFAULT_PER_QUERY, ScoutRun
 from founder.orchestrator.session import ResearchSession
 from founder.tools.search import RequestsTransport, TavilySearch
 
@@ -445,6 +448,37 @@ def critique(
 
     typer.echo(render_critique(result))
     _echo_kill_hint(result, idea)
+
+
+@app.command()
+def scout(
+    founder: str = FOUNDER_OPTION,
+    per_query: int = typer.Option(
+        DEFAULT_PER_QUERY, help="Pages to pull per change-event query."
+    ),
+) -> None:
+    """Sweep for windows that have opened, and surface only what is yours.
+
+    Meant for a cron, not for a person: it runs whether or not anybody asked,
+    which is the point — most windows open while you are looking elsewhere.
+    Most weeks it will tell you nothing, and a silent week is the correct
+    answer rather than a failed run.
+    """
+    settings = _settings(*SEARCH_AND_MODEL)
+    store, model, search = build_parts(settings)
+    founder_id: uuid.UUID = store.ensure_founder(founder)
+
+    run = ScoutRun(
+        scout=SignalScout(search=search, model=model, store=store),
+        store=store,
+        per_query=per_query,
+    )
+    try:
+        result = run.run(founder_id=founder_id)
+    except (SourcingError, ModelError) as exc:
+        _fail(exc)
+
+    typer.echo(render_digest(result))
 
 
 @app.command()

@@ -412,3 +412,77 @@ def test_run_prints_the_dossier_and_then_the_critique(wire, monkeypatch):
     assert "clinics spend about $1,200 a year" in result.stdout
     assert "VERDICT: KILL" in result.stdout
     assert "1 findings filed as evidence" in result.stdout
+
+
+# -- scout ------------------------------------------------------------------
+
+
+def a_scout_result(*, surfaced: bool):
+    from founder.agents.contracts import SignalDigest, SignalKind, SurfacedSignal
+    from founder.agents.scout import Detected, ScoutResult
+
+    source = a_source()
+    signals = []
+    if surfaced:
+        signals = [
+            SurfacedSignal(
+                kind=SignalKind.REGULATORY,
+                summary="the board will require electronic sedation filings",
+                why_now="the rule takes effect in January",
+                why_you=FoundersEdge(
+                    fact_id=uuid.uuid4(),
+                    fact_value="shipped payments for 200 dental clinics",
+                    why="you already file for these practices",
+                ),
+                citation=Citation(source_id=source.id, quote="requires electronic filing"),
+                fit_score=0.9,
+            )
+        ]
+    return ScoutResult(
+        digest=SignalDigest(findings=[], sources=[source], confidence=0.6, signals=signals),
+        detected=[
+            Detected(
+                kind=SignalKind.COST_CURVE,
+                summary="a bakery raised sausage roll prices",
+                content_hash="abc",
+                fit_score=0.1,
+                suppressed_because="fit 0.10 is below the 0.60 bar",
+            )
+        ],
+        scanned=11,
+    )
+
+
+def test_scout_prints_a_surfaced_window_with_the_fact_it_intersects(wire, monkeypatch):
+    wire()
+    stub(monkeypatch, "SignalScout", a_scout_result(surfaced=True))
+
+    result = runner.invoke(cli.app, ["scout"])
+
+    assert result.exit_code == 0, result.output
+    assert "shipped payments for 200 dental clinics" in result.output
+
+
+def test_scout_on_a_quiet_week_still_says_what_it_read(wire, monkeypatch):
+    # The cron runs whether or not anything happened. A run that printed
+    # nothing would be indistinguishable from a run that failed.
+    wire()
+    stub(monkeypatch, "SignalScout", a_scout_result(surfaced=False))
+
+    result = runner.invoke(cli.app, ["scout"])
+
+    assert result.exit_code == 0, result.output
+    assert "11 pages" in result.output
+    assert "sausage roll" in result.output
+
+
+def test_scout_writes_every_detected_signal_down_surfaced_or_not(wire, monkeypatch):
+    from founder.memory.records import SignalStatus
+
+    store = wire()
+    founder_id = store.ensure_founder("me")
+    stub(monkeypatch, "SignalScout", a_scout_result(surfaced=False))
+
+    runner.invoke(cli.app, ["scout"])
+
+    assert [signal.status for signal in store.signals(founder_id)] == [SignalStatus.SUPPRESSED]

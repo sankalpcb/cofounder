@@ -144,13 +144,19 @@ class SpecialistReport(BaseModel):
     confidence: float = Field(ge=0.0, le=1.0)
     open_questions: list[str] = Field(default_factory=list)
 
-    def _cited(self) -> list[Citation]:
-        """Every citation this report makes.
+    def citations(self) -> list[Citation]:
+        """Every citation this report makes, wherever it hangs off.
 
         A report type that cites from somewhere other than ``findings`` — as
-        Ideation does, from each proposal's pain evidence — extends this, and
-        the resolve check below then covers it without being restated. A
-        second copy of that check is a second chance to write it wrongly.
+        Ideation does from each proposal's pain evidence, and Signal Scout from
+        each surfaced signal — extends this, and both the dangling-id check
+        below and tier-3 groundedness then cover it without being restated. A
+        second copy of either is a second chance to write it wrongly.
+
+        Public, and that is the fix rather than a detail. This was private, so
+        ``ungrounded_citations`` walked ``findings`` itself and quietly checked
+        nothing that hung off anything else. The tier that exists to catch
+        fabricated citations was not looking at two report types.
         """
         return [citation for finding in self.findings for citation in finding.citations]
 
@@ -164,7 +170,7 @@ class SpecialistReport(BaseModel):
         """
         known = {source.id for source in self.sources}
         dangling = {
-            citation.source_id for citation in self._cited() if citation.source_id not in known
+            citation.source_id for citation in self.citations() if citation.source_id not in known
         }
         if dangling:
             ids = ", ".join(sorted(str(i) for i in dangling))
@@ -226,8 +232,8 @@ class IdeaProposals(SpecialistReport):
     proposals: list[IdeaProposal] = Field(default_factory=list)
     questions: list[str] = Field(default_factory=list)
 
-    def _cited(self) -> list[Citation]:
-        return super()._cited() + [proposal.pain_evidence for proposal in self.proposals]
+    def citations(self) -> list[Citation]:
+        return super().citations() + [proposal.pain_evidence for proposal in self.proposals]
 
     @model_validator(mode="after")
     def _says_something(self) -> Self:
@@ -282,9 +288,9 @@ class CompetitorMap(SpecialistReport):
     graveyard: list[GraveyardEntry] = Field(default_factory=list)
     moat_assessment: str = Field(min_length=1)
 
-    def _cited(self) -> list[Citation]:
+    def citations(self) -> list[Citation]:
         return (
-            super()._cited()
+            super().citations()
             + [competitor.citation for competitor in self.competitors]
             + [entry.citation for entry in self.graveyard]
         )
@@ -389,6 +395,95 @@ class ExecutionPlan(SpecialistReport):
     pricing_hypothesis: str = Field(min_length=1)
     first_10_channel: str = Field(min_length=1)
     next_actions: list[NextAction] = Field(min_length=1)
+
+
+class SignalKind(str, Enum):
+    """The taxonomy in spec section 4.7. Seven ways a window opens.
+
+    Lives here rather than in ``memory/records.py`` for the same reason
+    ``Direction`` and ``Strength`` do: the reported vocabulary and the stored
+    vocabulary are one vocabulary, and two enums with the same members drift
+    the first time one of them gains a value.
+    """
+
+    REGULATORY = "regulatory"
+    PLATFORM = "platform"
+    COST_CURVE = "cost_curve"
+    INCUMBENT_FAILURE = "incumbent_failure"
+    CONSOLIDATION = "consolidation"
+    DEMAND_SPIKE = "demand_spike"
+    CAPITAL = "capital"
+
+
+#: What each kind means, in the words the model is given. Seven bare enum
+#: values are not a taxonomy — the lesson the fact kinds taught twice over
+#: (spec section 2). A misfiled signal is cheaper than a misfiled fact, but the
+#: kind is what a founder skims to decide whether to read on.
+SIGNAL_KIND_GLOSSARY = (
+    "regulatory: a law, rule or enforcement practice changed, or is about to. "
+    "platform: something a lot of people build on changed its terms, its "
+    "prices, or shut a door — an API deprecation, a policy change, a sunset. "
+    "cost_curve: something that was expensive became cheap, or the reverse. "
+    "incumbent_failure: an established player shut down, withdrew, was "
+    "breached, or is visibly failing its customers. "
+    "consolidation: a merger or acquisition leaving customers stranded or a "
+    "category with fewer choices. "
+    "demand_spike: sudden, evidenced growth in people wanting something. "
+    "capital: money moved into or out of a space in a way that changes who "
+    "can build there."
+)
+
+#: Spec section 4.7: a hard ceiling of 2–3 surfaced signals per week. Three,
+#: because two would make the ceiling the binding constraint on a genuinely
+#: eventful week rather than a guard against noise. A ceiling, not a target.
+WEEKLY_SIGNAL_CEILING = 3
+
+
+class SurfacedSignal(BaseModel):
+    """One change event judged worth interrupting this founder for.
+
+    ``why_you`` is the whole defence against noise, and it is a pointer rather
+    than a sentence for the same reason Ideation's is: a signal that cannot
+    name the specific thing about this founder it intersects is a signal about
+    nobody, and a feature that surfaces those is muted within two weeks.
+    """
+
+    kind: SignalKind
+    summary: str = Field(min_length=1)
+    why_now: str = Field(min_length=1)
+    #: The profile fact this window intersects. Required — see the class docstring.
+    why_you: FoundersEdge
+    citation: Citation
+    fit_score: float = Field(ge=0.0, le=1.0)
+
+
+class SignalDigest(SpecialistReport):
+    """Signal Scout's output. See spec section 4.7.
+
+    An empty digest is the common case and a correct one. The type says so by
+    defaulting to empty rather than requiring at least one signal: an agent
+    obliged to return something returns noise on a quiet week, which is
+    precisely the failure mode.
+
+    The ceiling is enforced here rather than only in the agent because a cap
+    that lives in a loop is a cap the next caller forgets. What this type
+    cannot know is how many signals were surfaced *earlier* in the same week;
+    the agent subtracts those before it fills a digest.
+    """
+
+    signals: list[SurfacedSignal] = Field(default_factory=list)
+
+    def citations(self) -> list[Citation]:
+        return super().citations() + [signal.citation for signal in self.signals]
+
+    @model_validator(mode="after")
+    def _honours_the_weekly_ceiling(self) -> Self:
+        if len(self.signals) > WEEKLY_SIGNAL_CEILING:
+            raise ValueError(
+                f"{len(self.signals)} signals exceeds the weekly ceiling of "
+                f"{WEEKLY_SIGNAL_CEILING}; a ceiling that bends is not one"
+            )
+        return self
 
 
 class Critique(SpecialistReport):

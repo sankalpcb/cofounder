@@ -21,9 +21,15 @@ following the boundary section 3 draws:
 No graph library. The spec's stack (section 2) names LangGraph for durable
 checkpointing across long research runs; this pipeline is three sequential
 steps over a store that is already durable, so a graph runtime would add a
-dependency to every test without buying anything yet. When a run gets long
-enough to need resuming — the real tool layer at M3, the scheduler at M4 —
-that is the change to make, and it is confined to this module.
+dependency to every test without buying anything yet.
+
+M3 and M4 were both named as the moment that changes, and neither was. The
+scheduled run in ``scheduled.py`` is the longest thing the system does — a
+seven-query sweep with a cheap read per page — and it is still linear, and it
+already resumes in the only sense that matters: every detected signal is
+written down, so a crashed sweep re-runs without re-surfacing what it already
+showed. The case for a graph runtime arrives with fan-out or a step worth
+resuming mid-way, and it is confined to these two modules when it does.
 """
 
 import uuid

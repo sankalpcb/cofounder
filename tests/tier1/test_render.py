@@ -232,3 +232,79 @@ def test_a_claim_that_cited_a_source_nobody_fetched_is_named():
 
     assert "clinics are switching en masse" in rendered
     assert "does not exist" in rendered
+
+
+# --------------------------------------------------------------------------
+# Signal Scout. Most weeks this renders nothing, so most of what matters here
+# is how it says nothing.
+# --------------------------------------------------------------------------
+
+
+def a_digest(*signals) -> "SignalDigest":
+    from founder.agents.contracts import SignalDigest
+
+    return SignalDigest(
+        findings=[], sources=[SOURCE_ONE], confidence=0.6, signals=list(signals)
+    )
+
+
+def a_surfaced_signal() -> "SurfacedSignal":
+    from founder.agents.contracts import FoundersEdge, SignalKind, SurfacedSignal
+
+    return SurfacedSignal(
+        kind=SignalKind.REGULATORY,
+        summary="the board will require electronic sedation filings from January",
+        why_now="the rule takes effect in ninety days",
+        why_you=FoundersEdge(
+            fact_id=uuid.uuid4(),
+            fact_value="built sedation record software",
+            why="they have already shipped the filing this mandates",
+        ),
+        citation=Citation(source_id=SOURCE_ONE.id, quote="requires electronic filing"),
+        fit_score=0.9,
+    )
+
+
+def a_scheduled_result(digest, *, detected=(), scanned=12, remaining=3):
+    from founder.agents.scout import ScoutResult
+    from founder.memory.slice import MemorySlice
+    from founder.orchestrator.scheduled import ScheduledResult
+
+    return ScheduledResult(
+        result=ScoutResult(digest=digest, detected=list(detected), scanned=scanned),
+        memory=MemorySlice(),
+        remaining=remaining,
+        stored=len(detected),
+    )
+
+
+def test_a_surfaced_signal_prints_the_founder_fact_it_rests_on():
+    from founder.orchestrator.render import render_digest
+
+    output = render_digest(a_scheduled_result(a_digest(a_surfaced_signal())))
+
+    assert "built sedation record software" in output
+    assert "[1]" in output
+
+
+def test_a_quiet_week_reports_what_it_read_rather_than_printing_nothing():
+    # A silent week is a correct outcome, but silence that looks like a crash
+    # gets the feature turned off just as fast as noise does.
+    from founder.agents.scout import Detected
+    from founder.agents.contracts import SignalKind
+    from founder.orchestrator.render import render_digest
+
+    buried = Detected(
+        kind=SignalKind.COST_CURVE,
+        summary="a bakery chain raised sausage roll prices by 5p",
+        content_hash="abc",
+        fit_score=0.1,
+        suppressed_because="fit 0.10 is below the 0.60 bar",
+    )
+
+    output = render_digest(a_scheduled_result(a_digest(), detected=[buried], scanned=12))
+
+    assert "12" in output
+    assert "sausage roll" in output
+    assert "below the 0.60 bar" in output
+

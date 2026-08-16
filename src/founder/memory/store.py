@@ -171,7 +171,7 @@ class MemoryStore(Protocol):
         """
         ...
 
-    # -- signals (written by Signal Scout at M4) ----------------------------
+    # -- signals (written by the scheduled Signal Scout run) ----------------
 
     def save_signal(
         self,

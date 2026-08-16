@@ -10,7 +10,13 @@ import uuid
 from collections.abc import Sequence
 
 from founder.agents.competitor import CompetitorResult
-from founder.agents.contracts import MarketSize, ResearchDossier, SpecialistReport, Verdict
+from founder.agents.contracts import (
+    WEEKLY_SIGNAL_CEILING,
+    MarketSize,
+    ResearchDossier,
+    SpecialistReport,
+    Verdict,
+)
 from founder.agents.critic import CritiqueResult
 from founder.agents.execution import ExecutionResult
 from founder.agents.ideation import IdeationResult
@@ -339,6 +345,87 @@ def render_critique(result: CritiqueResult) -> str:
         lines += ["", "SOURCES", *source_lines]
     lines += ["", f"confidence: {critique.confidence:.0%}"]
     return "\n".join(lines)
+
+
+#: How many buried events a quiet week lists before it stops. Enough to show
+#: the scout was working and what it decided against; not so many that the
+#: suppressed list becomes the noise the ceiling exists to prevent.
+_BURIED_SHOWN = 5
+
+
+def render_digest(run) -> str:
+    """A week of signals, or — far more often — an account of a quiet one.
+
+    The hard part is the empty case. A silent week is the correct outcome
+    (spec section 4.7), but a feature that prints nothing is indistinguishable
+    from one that is broken, and both get muted. So a quiet week reports what
+    it read, what it found, and why each thing stayed buried: the founder can
+    tell a working scout from a broken one without reading the code.
+    """
+    result = run.result
+    digest = result.digest
+    numbers, source_lines = _numbered_sources(digest)
+    lines: list[str] = []
+
+    if digest.signals:
+        lines.append("SIGNALS THIS WEEK")
+        for signal in digest.signals:
+            lines += [
+                f"  ▲ [{signal.kind.value}] {signal.summary}",
+                f"      why now: {signal.why_now}",
+                f"      why you: {signal.why_you.why}",
+                f"        based on: {signal.why_you.fact_value}",
+                f"      \"{signal.citation.quote}\" {_refs(numbers, [signal.citation])}",
+                f"      fit {signal.fit_score:.2f}",
+            ]
+        lines.append("")
+        # Named rather than implied: this agent finds windows and hands them
+        # over. Spec section 4.7 keeps one ideation engine, not two.
+        lines.append("`founder ideate --about \"...\"` turns a window into ideas.")
+    else:
+        lines.append("Nothing worth interrupting you for this week.")
+
+    lines += ["", _sweep_line(result, run.remaining)]
+
+    buried = result.suppressed
+    if buried:
+        lines += ["", f"BURIED ({len(buried)})"]
+        lines += [
+            f"  · {event.summary} — {event.suppressed_because}"
+            for event in buried[:_BURIED_SHOWN]
+        ]
+        if len(buried) > _BURIED_SHOWN:
+            lines.append(f"  … and {len(buried) - _BURIED_SHOWN} more")
+
+    if result.dropped:
+        lines += [
+            "",
+            f"DROPPED ({len(result.dropped)} unquotable or citing something that does not exist)",
+            *[f"  ✗ {dropped}" for dropped in result.dropped],
+        ]
+
+    if source_lines:
+        lines += ["", "SOURCES", *source_lines]
+    return "\n".join(lines)
+
+
+def _sweep_line(result, remaining: int) -> str:
+    """What the sweep cost and how much of the ceiling is left.
+
+    The ceiling is printed even on a loud week, because a founder who sees two
+    signals should be able to tell "that is all there was" from "that is all
+    you are getting until Monday".
+    """
+    if not result.scanned:
+        return "The sweep found no pages at all — that is a broken run, not a quiet week."
+
+    found = len(result.detected)
+    surfaced = len(result.digest.signals)
+    return (
+        f"read {result.scanned} pages, found {found} change event(s), surfaced "
+        f"{surfaced} — {max(remaining - surfaced, 0)} of {WEEKLY_SIGNAL_CEILING} "
+        f"left in this week's ceiling"
+    )
 
 
 def render_profile(facts: Sequence[ProfileFact]) -> str:

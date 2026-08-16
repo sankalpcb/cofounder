@@ -13,11 +13,15 @@ this specific founder has tried, what failed, and where their edge lies.
 
 Full design: [`docs/superpowers/specs/2026-08-15-founder-agent-design.md`](docs/superpowers/specs/2026-08-15-founder-agent-design.md).
 
-## Status — M0 (spine) and M1 (memory)
+## Status — M0 through M4
 
-Two agents run end to end: Market Research, and the founder interview that
-fills memory. All seven stores are implemented behind one protocol, with
-ranking, slice assembly, and a CLI over the whole thing.
+All seven specialists are built. What each milestone added, and what it
+knowingly left out, is below.
+
+**M0 and M1 — the spine and memory.** Market Research runs end to end, and so
+does the founder interview that fills memory. All seven stores are implemented
+behind one protocol, with ranking, slice assembly, and a CLI over the whole
+thing.
 
 Verified live, not just against fakes: an interview stores ten correctly typed
 facts, and a *separate* research session — sharing nothing but the database —
@@ -33,18 +37,37 @@ an `Embedder` seam in `models/embeddings.py`. The `vector(1536)` columns stay
 null rather than being filled by a model nobody chose — the dimension is
 semi-permanent, and a wrong choice costs a re-embed of everything ever stored.
 
-M2 has landed: all six interactive specialists, and `founder run` takes an idea
-from research through to a critique that can come back `kill`.
+**M2 — six thin specialists.** All six interactive specialists, and `founder
+run` takes an idea from research through to a critique that can come back
+`kill`.
 
-M3 has landed too: the adversarial suite, a judge nobody is allowed to believe
-yet, and the cheap/strong split. Research and Competitor now read their pages
-on the cheap tier and interpret them on the strong one, and every run says
-what that saved.
+**M3 — evals deep and hardening.** The adversarial suite, a judge nobody is
+allowed to believe yet, and the cheap/strong split. Research and Competitor
+now read their pages on the cheap tier and interpret them on the strong one,
+and every run says what that saved.
 
-All six adversarial scenarios pass against live models. Getting there took
-four runs and five fixes, and not one of the first three failures was the
+All six of those adversarial scenarios pass against live models. Getting there
+took four runs and five fixes, and not one of the first three failures was the
 failure mode under test — they were the system's own edges, which is the
 argument for running the suite rather than reasoning about it.
+
+**M4 — Signal Scout.** The seventh specialist, and the only one nobody asks
+for. `founder scout` is meant for a cron. It sweeps for change events — one
+query per signal kind — reads every page on the cheap tier, scores fit against
+your profile on the strong one, and then surfaces almost none of it: at most
+three a week, each pointing at the specific fact about you it intersects, with
+anything touching an idea you already killed staying buried unless the change
+undoes the reason you killed it.
+
+Most weeks it will tell you nothing, which is the correct answer. It says what
+it read and why each thing stayed buried, because a feature that prints nothing
+is indistinguishable from one that is broken, and both get muted.
+
+Its adversarial row passes against scripted models; the live run has not been
+paid for yet. What remains of M4 — take the lowest-scoring specialist by eval
+and go deep — is blocked on tier 4, which still reports no numbers because
+nobody has hand-labelled anything. Choosing a target by intuition is the thing
+that milestone exists to avoid.
 
 ## Quickstart
 
@@ -61,6 +84,8 @@ uv run founder ideate         # ideas grounded in your edge, or questions if it 
 uv run founder idea add "Claim denial autopilot" --one-liner "Chase denied dental claims"
 uv run founder run "Claim denial autopilot" --one-liner "Chase denied dental claims"
 uv run founder idea kill "Claim denial autopilot" --reason "Overjet already ships it"
+
+uv run founder scout          # for a cron: usually silent, and says why
 ```
 
 `founder run` is the whole loop: it researches the idea, files what survives
@@ -76,6 +101,7 @@ specialists are also available one at a time.
 | `plan <idea>` | MVP scope with exclusions, pricing, dated actions | Advice-shaped output |
 | `critique <idea>` | Argues the idea is bad, and may say `kill` | Sycophancy |
 | `run <idea>` | Research, then critique of what the research found | — |
+| `scout` | Sweeps for windows that opened; surfaces at most three a week | Noise |
 
 Nothing here kills an idea on your behalf. A `kill` verdict is recorded as a
 decision and printed with the command to act on it; retiring the idea stays
@@ -155,16 +181,19 @@ against one that is not. A check written next to a working agent asserts what
 the agent already does, and would pass forever without ever having been able to
 fail.
 
-That pairing runs for free on every commit, which also splits the six rows into
-two kinds worth telling apart:
+That pairing runs for free on every commit, which also splits the seven rows
+into two kinds worth telling apart:
 
 - **Structural** — the agent refuses before the model is consulted, so a model
   doing its worst still cannot produce the failure. Ideation is here: with no
   skill, network or obsession on file it asks questions instead of proposing,
   and never calls the model at all.
 - **Checked** — nothing in the code prevents it, and the check is what notices.
-  The other five are here, the Critic included: all three of its structural
+  The other six are here, the Critic included: all three of its structural
   defences are built, and none of them stops a model from typing `proceed`.
+  Signal Scout is the sharpest version of this. Three of its four defences
+  against noise are structural, and the failure mode runs through none of
+  them — noise arrives as a high fit score, which is the model's own number.
 
 A row moves from checked to structural when someone closes its failure mode.
 

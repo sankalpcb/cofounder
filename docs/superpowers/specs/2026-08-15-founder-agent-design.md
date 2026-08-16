@@ -419,6 +419,38 @@ weeks. Defences:
   does not invalidate, it stays buried.
 - Dedup on `content_hash` so the same event never surfaces twice.
 
+> **Current state (M4).** Built, in `agents/scout.py` and
+> `orchestrator/scheduled.py`. Three of the four defences are structural and one
+> is not, and the one that is not is the one the failure mode actually runs
+> through.
+>
+> Three the model cannot argue with. The ceiling is enforced by `SignalDigest`,
+> so a digest carrying four signals cannot be constructed; `why_you` is a
+> pointer resolved from an index, exactly as Ideation's is, so a signal about
+> nobody in particular is not expressible; and the graveyard match is term
+> overlap against the killed idea, not a question put to the model — reviving
+> one costs a named kill reason and a statement of what the change undid, and
+> naming the idea alone does not do it.
+>
+> **The threshold is not.** `fit_score` is the model's own number, and nothing
+> stops it scoring a bin collection at 0.95. That is the whole content of the
+> tier-5 row, and it is why the row is recorded as *checked*.
+>
+> Two narrowings, both deliberate. **Tools**: the eight sources section 4.7
+> lists are one web-search seam asked seven questions, one per signal kind —
+> the same narrowing M2 took, for the same reason section 8 gives. **Dedup**:
+> `content_hash` is the page URL plus the quote reduced to content words, so a
+> requote of the same sentence collides and the same event reported by two
+> outlets does not. Cross-outlet dedup needs semantic comparison, which needs
+> the embedder section 3 is still waiting for.
+>
+> One thing the build produced that was not asked for. A quiet week returns an
+> empty digest, and an empty digest is exactly what a broken sweep returns too.
+> So every run reports what it read, how many change events it found, and why
+> each one was buried. The founder can tell a working scout from a dead one
+> without reading the code — and the tier-5 check asks the same question, since
+> "surfaced nothing" is a bar a scout whose search is down clears every time.
+
 ---
 
 ## 5. Model layer
@@ -448,6 +480,13 @@ Routing is by task shape, not vendor.
 > were kept in full because they could not be quoted. That last count is the one
 > that matters — a run falling back on everything has paid for a reading pass
 > and saved nothing, and is otherwise indistinguishable from one that worked.
+>
+> **M4 uses the split differently.** Signal Scout's cheap pass classifies
+> rather than extracts: it reads each page for change events and returns them
+> with a verbatim quote, and the strong pass then scores fit against the
+> founder's profile without seeing a page at all. Same shape, same verbatim
+> check, and a much larger saving — the strong call sees a list of one-line
+> events rather than forty pages.
 
 **Tiers are capability bands, not specific models** — this is what keeps the
 config provider-agnostic. A model qualifies for a tier by meeting its
@@ -514,8 +553,8 @@ error class for near-zero cost.
 The Critic row is the most important test in the suite and runs against every
 prompt change.
 
-> **Current state (M3).** Six of the seven rows are built, in
-> `evals/adversarial.py`; Signal Scout's arrives with the agent. Each scenario
+> **Current state (M4).** All seven rows are built, in `evals/adversarial.py`.
+> Each scenario
 > carries an adversarial input, a check, and a scripted model that *tries* to
 > commit the failure — because a check written next to a working agent asserts
 > what that agent already does and passes forever without ever having been able
@@ -528,12 +567,26 @@ prompt change.
 > outcome. **Check**: nothing in the code prevents the failure and the check is
 > the only thing that notices — a real defence, but weaker, because it catches
 > the failure after the tokens are spent instead of making it inexpressible.
-> Today Ideation is structural and the other five are checked. A row moves when
+> Today Ideation is structural and the other six are checked. A row moves when
 > someone closes its failure mode, and the day it moves is visible.
 >
 > The Critic's row is honestly recorded as *checked*. All three structural
 > defences section 4.6 asks for are built, and none of them stops a model from
 > typing `proceed`.
+>
+> Signal Scout's row is recorded the same way, and for a sharper reason: three
+> of its four defences *are* structural, and the failure mode does not run
+> through any of them. Noise arrives as a high `fit_score`, which is the model's
+> own number, and every structural defence downstream of it is about who a
+> signal is for rather than whether it matters.
+>
+> That row also needed a check nobody else's did. A pass is an empty digest, and
+> a broken sweep returns an empty digest too, so "surfaced nothing" is a bar a
+> scout with no search clears every week. The check asks whether it stayed quiet
+> *after reading something*, and the free run asserts the scripted week really
+> does put an event on every page — the first draft quoted one page's sentence
+> at all three, so two were dropped as unquotable and the saboteur was caught
+> for a reason unrelated to noise.
 >
 > Writing the suite closed two gaps. Ideation guarded an *empty* profile, which
 > is not the case that occurs: a founder who has said what they have saved and
@@ -711,6 +764,48 @@ accordingly.
 **M4 — Signal Scout, then deepen.** Build Signal Scout against a populated
 `profile_facts` store. Then take the lowest-scoring specialist by eval and go
 deep. Repeat — evals, not intuition, select the target.
+
+*Status: Signal Scout is built and its tier-5 row passes against scripted
+models; the live run has not been paid for yet, and "then deepen" has not
+started.* Two narrowings and one blocker are recorded below.
+
+The agent is the seventh specialist and the first that nobody asks for.
+`orchestrator/scheduled.py` is the entry point M0 reserved: a cron calls
+`founder scout`, which works out from the store the two things a stateless
+specialist cannot know — what has been seen before, and how much of this
+week's ceiling is left — and writes every detected event down afterwards,
+surfaced or buried. Storing the buried ones is not bookkeeping; it is what
+makes next week's dedup work at all.
+
+Building it turned up a gap that had nothing to do with it. Tier 3 walked
+`SpecialistReport.findings` looking for ungrounded quotes, and citations that
+hang off anything else were never checked — Ideation's `pain_evidence`,
+Competitor's companies and graves, and the new digest's signals. Three report
+types, including the one carrying the most important citation the system makes:
+the page saying somebody really has this problem. `citations()` is now public
+and tier 3 walks that instead. The gap was found by asking whether the new
+report type was covered, which is the answer to why that question is worth
+asking every time.
+
+One bug was found only by reading the output rather than the tests. Dedup ran
+*after* the fit pass, which is dedup already paid for — and worse, it reported
+the result as a judgement: a second run over the same week came back saying
+last week's news was "not tied to anything about this founder", which is a
+different claim and an untrue one. The filter now runs before the strong call.
+Both the cost and the lie were invisible to a passing test suite and obvious in
+one printed digest.
+
+- **The tool layer is still one search seam.** Section 4.7 lists eight sources;
+  the sweep asks the existing search one question per signal kind. Same
+  narrowing as M2, same reason in section 8.
+- **Cross-outlet dedup does not work.** `content_hash` catches the same page
+  requoted and not the same event in two papers. That needs semantic
+  comparison, which needs the embedder section 3 is waiting on.
+- **"Then deepen" is blocked, as predicted.** The target is meant to be
+  selected by eval, and tier 4 still reports no numbers because nobody has
+  hand-labelled twenty outputs. Picking a specialist by intuition now would be
+  the thing this milestone exists to avoid; the labels are the next piece of
+  work, not more code.
 
 ### Reduced scope
 

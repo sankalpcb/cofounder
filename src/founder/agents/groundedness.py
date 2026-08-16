@@ -40,10 +40,15 @@ def ungrounded_citations(
     A citation whose source body is missing from ``bodies`` counts as
     ungrounded. Unverifiable is not the same as false, but letting it pass
     silently would defeat the purpose of the check.
+
+    ``report.citations()`` rather than a walk over ``findings``: not every
+    report hangs its citations there. Ideation cites from each proposal's pain
+    evidence, Competitor from each company and each grave, Signal Scout from
+    each surfaced signal — and while this function walked findings itself,
+    none of those were ever checked by the tier written to catch exactly them.
     """
     return [
         citation
-        for finding in report.findings
-        for citation in finding.citations
+        for citation in report.citations()
         if not quote_is_supported(citation.quote, bodies.get(citation.source_id, ""))
     ]

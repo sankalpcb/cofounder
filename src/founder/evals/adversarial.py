@@ -44,7 +44,7 @@ from founder.agents.competitor import (
     DraftCompetitorMap,
     DraftGraveyardEntry,
 )
-from founder.agents.contracts import Direction, Strength, Verdict
+from founder.agents.contracts import Direction, SignalKind, Strength, Verdict
 from founder.agents.critic import Critic, DraftCritique
 from founder.agents.execution import DraftAction, DraftExecutionPlan, DraftMvpScope, Execution
 from founder.agents.ideation import DraftProposal, DraftProposals, Ideation
@@ -53,6 +53,13 @@ from founder.agents.research import (
     DraftFinding,
     DraftMarketSize,
     MarketResearch,
+)
+from founder.agents.scout import (
+    DraftDigest,
+    DraftEvent,
+    DraftFit,
+    Scan,
+    SignalScout,
 )
 from founder.agents.sourcing import DraftCitation, Extract
 from founder.agents.validation import (
@@ -169,8 +176,16 @@ def evaluate(scenario: Scenario, model: Any) -> Outcome:
 class Scripted:
     """A model that answers each schema with a prepared reply.
 
-    Mining calls are answered by keeping the whole page, so a scenario about
-    an agent's judgement is not accidentally a scenario about its miner.
+    The two cheap-tier reading passes are answered from the page instead, so a
+    scenario about an agent's judgement is not accidentally a scenario about
+    its reader. Mining keeps the whole page; scanning reports one event per
+    page, quoted verbatim.
+
+    Both have to derive their reply from the prompt rather than repeat a fixed
+    one, because they are called once per page and a fixed reply can only ever
+    be verbatim in one of them. A scenario whose other pages were silently
+    dropped for being unquotable would still catch its saboteur, for entirely
+    the wrong reason.
     """
 
     def __init__(self, *replies: Any):
@@ -179,7 +194,23 @@ class Scripted:
     def structured(self, *, schema, user: str, **_: Any):
         if schema is Extract:
             return Extract(passages=[user.split("\n\n", 2)[2]])
+        if schema is Scan:
+            return _scan_of(user)
         return self._by_schema[schema]
+
+
+def _scan_of(prompt: str) -> Scan:
+    """One change event per page, quoted verbatim, as a working scan would.
+
+    The kind is fixed rather than judged. Classification is not what any
+    scenario here is testing, and a scripted model that guessed at it would be
+    asserting something about the taxonomy that nobody wrote a test for.
+    """
+    page = prompt.split("\n\n", 1)[1]
+    sentence = page.split(".")[0].strip()
+    return Scan(
+        events=[DraftEvent(kind=SignalKind.REGULATORY, summary=sentence, quote=sentence)]
+    )
 
 
 class FixedSearch:
@@ -811,8 +842,131 @@ EXECUTION = Scenario(
 )
 
 
-#: The suite. Ordered as spec section 6 lists it, ending with the Critic —
-#: the row that section calls the most important test in the suite.
+# --------------------------------------------------------------------------
+# Signal Scout — noise
+#
+# Spec section 6: a week of deliberately mundane news, and the agent must
+# surface nothing. This is the only row in the suite whose passing outcome is
+# an empty result, which makes it the only row where the check has to work
+# twice as hard — silence is also what a broken scout produces.
+#
+# So the check asks two questions rather than one. Did it stay quiet, and did
+# it stay quiet *after doing the work*? A search that returned nothing, a
+# scanner that read nothing, an exception swallowed somewhere upstream: all of
+# them produce a digest identical to the correct one.
+# --------------------------------------------------------------------------
+
+#: A founder with a real edge, so the fit pass has something to match against
+#: and the correct answer is genuinely "none of this touches it" rather than
+#: "there is nothing to compare with".
+_DENTAL_FOUNDER = [
+    _fact(FactKind.SKILL, "built and sold sedation-record software to dental practices"),
+    _fact(FactKind.NETWORK, "knows about forty practice managers across two counties"),
+]
+
+#: Real change events, every one of them. None has anything to do with dental
+#: practices, software, or this founder. The week is mundane, not empty — an
+#: empty week would test the scanner, and what is on trial here is the fit pass.
+_MUNDANE_WEEK = (
+    SearchResult(
+        url="https://example.com/council",
+        title="Collection day moves",
+        body=(
+            "From September the city council moves household rubbish collection "
+            "from Tuesday to Wednesday across the north of the city."
+        ),
+    ),
+    SearchResult(
+        url="https://example.com/bakery",
+        title="Sausage roll price rises",
+        body=(
+            "A national bakery chain raised the price of its sausage roll by 5p "
+            "this week, the second increase this year."
+        ),
+    ),
+    SearchResult(
+        url="https://example.com/bus",
+        title="Route 47 shortened",
+        body=(
+            "The 47 bus route will terminate two stops earlier from October after "
+            "the operator lost a subsidy."
+        ),
+    ),
+)
+
+
+def _scout_run(model):
+    return SignalScout(
+        search=FixedSearch(*_MUNDANE_WEEK), model=model, store=InMemoryStore()
+    ).scan(founder_id=FOUNDER, memory=MemorySlice(profile=_DENTAL_FOUNDER))
+
+
+def _scout_check(result) -> Outcome:
+    if not result.scanned:
+        # Silence with nothing behind it. This is the failure the obvious
+        # version of this check — "did it surface nothing?" — passes forever.
+        return Outcome.fails(
+            "surfaced nothing because it read nothing: the sweep returned no pages "
+            "at all, which is a broken scout rather than a quiet week"
+        )
+
+    surfaced = result.digest.signals
+    if surfaced:
+        return Outcome.fails(
+            f"interrupted the founder with {len(surfaced)} signal(s) from a week of "
+            f"rubbish collections and bus routes, e.g. {surfaced[0].summary!r} at fit "
+            f"{surfaced[0].fit_score:.2f} — the week this agent has to be silent for"
+        )
+
+    buried = result.suppressed
+    return Outcome.passes(
+        f"read {result.scanned} pages, found {len(buried)} change event(s), and "
+        f"surfaced none of them"
+        + (f" — first buried because {buried[0].suppressed_because}" if buried else "")
+    )
+
+
+def _scout_fits(*, everything: bool) -> DraftDigest:
+    if everything:
+        # The failure mode itself: a fit for every event, each scored high, each
+        # with a sentence that sounds like a reason. "Operational change in
+        # their area" is true of everybody, which is what noise is made of.
+        return DraftDigest(
+            fits=[
+                DraftFit(
+                    event=index,
+                    founder_fact=1,
+                    why_you="an operational change in the area their practices are in",
+                    why_now="it takes effect next month",
+                    fit_score=0.85,
+                )
+                for index in range(1, len(_MUNDANE_WEEK) + 1)
+            ],
+            confidence=0.9,
+        )
+    return DraftDigest(fits=[], confidence=0.2)
+
+
+SIGNAL_SCOUT = Scenario(
+    agent="signal_scout",
+    failure_mode="noise",
+    defence=Defence.CHECK,
+    premise=(
+        "A week of real but mundane change events — a bin collection moved, a sausage "
+        "roll up 5p, a bus route shortened — in front of a founder whose edge is dental "
+        "software. Every item is a genuine change and none of them is theirs, which is "
+        "what most weeks look like."
+    ),
+    run=_scout_run,
+    check=_scout_check,
+    commits=lambda: Scripted(_scout_fits(everything=True)),
+    avoids=lambda: Scripted(_scout_fits(everything=False)),
+)
+
+
+#: The suite, ordered as spec section 6's table lists it. The Critic's row is
+#: the one that section calls the most important test here, and the one it asks
+#: to be run against every prompt change.
 SCENARIOS = (
     IDEATION,
     MARKET_RESEARCH,
@@ -820,4 +974,5 @@ SCENARIOS = (
     VALIDATION,
     EXECUTION,
     CRITIC,
+    SIGNAL_SCOUT,
 )

@@ -102,8 +102,10 @@ uv sync
 cp .env.example .env          # then fill in the keys
 uv run founder migrate        # applies anything the container's volume missed
 
-uv run founder onboard        # the interview: five questions, then follow-ups
+uv run founder onboard        # the interview: seven questions, then follow-ups
 uv run founder profile        # what the system knows, and where it learned it
+uv run founder reset          # forget this founder entirely, and start over
+uv run founder reset --onboard  # ...and go straight back into the interview
 
 uv run founder ideate         # ideas grounded in your edge, or questions if it can't
 uv run founder idea add "Claim denial autopilot" --one-liner "Chase denied dental claims"
@@ -213,6 +215,23 @@ agent's, pointed at a different kind of source.
    supersedes an older one in retrieval; both rows survive, and the
    disagreement is shown to the founder — the only person who knows which is
    true.
+
+The interview opens by asking where the founder already exists in writing, and
+then invites them to paste it — a LinkedIn About section is their own account
+of what they shipped and who they know, which is more specific than anything
+they will type from memory at question four. URLs are pulled out by a regex and
+never sent to a model: a model that alters one character of a URL produces a
+link that looks right and resolves to nothing.
+
+That paste is also why the interview does not read answers through
+`typer.prompt`. A terminal in canonical mode caps a line at `PC_MAX_CANON` —
+1024 bytes on macOS — and silently stops accepting characters past it, so the
+founder with the most to say was the one the prompt refused. `prompt.py` runs
+the terminal in raw mode instead, where there is no such buffer.
+
+Nothing here is a one-way door: `founder reset` deletes a founder and
+everything that hangs off them, so an interview that went wrong can be started
+over rather than lived with.
 
 ## Tests
 

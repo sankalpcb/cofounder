@@ -155,16 +155,27 @@ reset and exits zero, so a script can call it unconditionally.
 
 ### 3.1 Store surface
 
-One method on the `MemoryStore` protocol, implemented by both stores:
+Two methods on the `MemoryStore` protocol, implemented by both stores:
 
 ```python
-def delete_founder(self, handle: str) -> DeletedCounts
+def memory_counts(self, founder_id: uuid.UUID) -> DeletedCounts
+def delete_founder(self, founder_id: uuid.UUID) -> DeletedCounts
 ```
 
-`DeletedCounts` is a frozen dataclass of the seven counts, which is what the
-confirmation prints and what the tests assert on. It returns counts rather than
-`None` so that the thing shown to the founder and the thing deleted are the
-same measurement, taken once.
+Two, not one, and the reason is worth recording because the first draft of this
+section got it wrong. A confirmation prompt has to say what is at stake
+*before* anything is destroyed, and a count taken by the delete itself is a
+count that arrives too late to ask permission with. So the preview is its own
+read; the delete returns what it actually removed; and a test asserts the two
+agree, which is what stops them drifting.
+
+Both take a `founder_id` rather than a handle, like every other method on the
+protocol. The CLI turns the handle into an id with `ensure_founder`, as every
+other command does.
+
+`DeletedCounts` is a frozen dataclass of the seven counts with `total()` and
+`lines()` on it, so the confirmation prompt and the outcome line are formatting
+one object rather than two hand-kept lists.
 
 `PostgresStore` counts in one transaction with the delete, so the number
 reported is the number removed. `InMemoryStore` does the same over its lists —
@@ -225,6 +236,13 @@ every schema shows the model and five bare enum values were already
 demonstrated to be too few. It is not volatile: a URL does not go stale on a
 90-day timer the way runway does.
 
+The first draft left `link` out of the glossary, on the reasoning that no model
+is ever asked for one. An existing test refused it, and was right to: the enum
+is what the model sees whether or not onboarding uses it that way, and an
+undefined choice sitting among defined ones is precisely the bug the glossary
+was written to fix. So it is defined, and the definition says the only thing
+worth saying — copy a URL the founder gave, never construct one.
+
 `profile_facts.kind` carries a CHECK constraint naming the five kinds, so this
 needs `migrations/003_link_facts.sql`. Migrations after the first must be
 idempotent — `migrate.py` baselines 001 and replays the rest, so 003 will be
@@ -259,6 +277,11 @@ Tier 1, no model and no network:
 - `reset` refuses to delete when the typed handle does not match, deletes when
   it does, and reports zeros for an unknown founder without failing.
 - `reset --onboard` runs the interview after deleting.
+
+Under a real pty, outside pytest, because the bug is a property of terminals
+and no test that pipes stdin can see it: a 5KB bracketed paste reaches the
+interview whole and its URL is stored. The same script against `typer.prompt`
+hangs without ever receiving a line, which is the founder's report reproduced.
 
 Store suite (`-m db`, needs `docker compose up -d`), against both stores:
 

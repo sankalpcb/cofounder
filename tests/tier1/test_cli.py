@@ -6,10 +6,11 @@ from typer.testing import CliRunner
 from founder.agents.contracts import Citation, Finding, MarketSize, ResearchDossier, Source
 from founder.agents.research import ResearchError, ResearchResult
 from founder.config import Settings
-from founder.agents.onboarding import Extraction, ExtractedFact
-from founder.memory.records import FactKind
+from founder.agents.onboarding import OPENING_QUESTIONS, Extraction, ExtractedFact
+from founder.memory.records import FactKind, Role
 from founder.memory.store import InMemoryStore
 from founder.orchestrator import cli
+from founder.tools.extract import TavilyExtract
 
 pytestmark = pytest.mark.tier1
 
@@ -90,6 +91,11 @@ def wire(monkeypatch):
         monkeypatch.setattr(cli, "build", build)
         monkeypatch.setattr(cli, "build_store", lambda settings: store)
         monkeypatch.setattr(cli, "load_settings", load)
+        # No page reader: these tests are about the CLI's wiring, and a tier-1
+        # test that reaches api.tavily.com is a tier-1 test in name only.
+        # Onboarding degrades to asking the founder to paste, which is the
+        # behaviour a founder with no key gets anyway.
+        monkeypatch.setattr(cli, "build_extract", lambda settings, tracer=None: None)
         return store
 
     return _wire
@@ -406,3 +412,53 @@ def test_reset_onboard_starts_the_interview_on_the_clean_slate(wire, monkeypatch
     values = [fact.value for fact in store.profile_facts(store.ensure_founder("me"))]
     assert "ships production Python daily" not in values
     assert "https://github.com/me" in values
+
+
+def test_no_tavily_key_means_no_page_reader_rather_than_no_interview():
+    # The interview must still run for a founder who has not configured
+    # Tavily. It asks them to paste what it cannot read.
+    settings = Settings(database_url="postgresql:///x", meta_api_key="m")
+
+    assert cli.build_extract(settings) is None
+
+
+def test_a_tavily_key_gets_a_page_reader():
+    settings = Settings(database_url="postgresql:///x", meta_api_key="m", tavily_api_key="k")
+
+    assert isinstance(cli.build_extract(settings), TavilyExtract)
+
+
+def test_a_founder_who_has_answered_everything_is_told_so_rather_than_shown_nothing(
+    wire, monkeypatch
+):
+    # Resume means a second run can have nothing to ask. Printing an empty
+    # result reads as a broken command; saying so reads as a finished one.
+    store = wire(StubAgent())
+    monkeypatch.setattr(cli, "build_model", lambda settings, tracer=None: FixedExtraction())
+    founder_id = store.ensure_founder("me")
+    for _, question in OPENING_QUESTIONS:
+        store.append_turn(
+            founder_id=founder_id, role=Role.AGENT, body=question, agent="onboarding"
+        )
+
+    result = runner.invoke(cli.app, ["onboard"])
+
+    assert result.exit_code == 0
+    assert "already answered" in result.stdout
+    assert "founder reset" in result.stdout
+
+
+def test_an_interview_that_stopped_early_says_how_to_pick_it_up(wire, monkeypatch):
+    # The founder pressed Ctrl+Z. What they need to read is how to come back,
+    # not that the interview "added to" a profile they have not finished.
+    wire(StubAgent())
+    monkeypatch.setattr(cli, "build_model", lambda settings, tracer=None: FixedExtraction())
+
+    result = runner.invoke(
+        cli.app,
+        ["onboard", "--max-questions", "2"],
+        input="https://github.com/me\nI shipped a payments integration\n",
+    )
+
+    assert "founder onboard" in result.stdout
+    assert "picks up" in result.stdout

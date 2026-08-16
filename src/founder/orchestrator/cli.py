@@ -54,6 +54,7 @@ from founder.orchestrator.render import (
 from founder.orchestrator.scheduled import DEFAULT_PER_QUERY, ScoutRun
 from founder.orchestrator.session import ResearchSession
 from founder.telemetry import Tracer, build_tracer
+from founder.tools.extract import TavilyExtract
 from founder.tools.search import RequestsTransport, TavilySearch
 
 app = typer.Typer(help="An agentic system that assists founders through the startup journey.")
@@ -85,6 +86,21 @@ def build_model(settings: Settings, tracer: Tracer | None = None) -> ModelClient
 
 def build_search(settings: Settings, tracer: Tracer | None = None) -> TavilySearch:
     return TavilySearch(
+        api_key=settings.tavily_api_key, transport=RequestsTransport(), tracer=tracer
+    )
+
+
+def build_extract(settings: Settings, tracer: Tracer | None = None) -> TavilyExtract | None:
+    """The page reader, or nothing when no key is configured.
+
+    Nothing is a working answer here. Onboarding without an extractor asks the
+    founder to paste what it cannot read, which is the interview this system
+    had before it could read anything — worse, but not broken, and not a
+    reason to refuse a founder who has no Tavily key an interview at all.
+    """
+    if not settings.tavily_api_key:
+        return None
+    return TavilyExtract(
         api_key=settings.tavily_api_key, transport=RequestsTransport(), tracer=tracer
     )
 
@@ -278,7 +294,10 @@ def _interview(founder: str, max_questions: int) -> None:
 
     tracer = build_tracer(settings)
     agent = Onboarding(
-        model=build_model(settings, tracer), store=store, max_questions=max_questions
+        model=build_model(settings, tracer),
+        store=store,
+        max_questions=max_questions,
+        extractor=build_extract(settings, tracer),
     )
 
     with _traced(tracer, "founder onboard", founder=founder):
@@ -288,10 +307,22 @@ def _interview(founder: str, max_questions: int) -> None:
             typer.echo(f"\nInterview failed: {exc}")
             raise typer.Exit(code=1)
 
+    if not result.questions_asked:
+        # Resume means a run can find nothing left to ask. An empty result
+        # printed here reads as a command that broke rather than an interview
+        # that finished, so it is said outright.
+        typer.echo("")
+        typer.echo(f"Every opening question is already answered for '{founder}'.")
+        typer.echo("`founder profile` shows what that came to; `founder reset` starts over.")
+        return
+
     typer.echo("")
     typer.echo(render_interview(result))
     typer.echo("")
-    typer.echo("`founder profile` shows everything known; `founder onboard` again adds to it.")
+    typer.echo(
+        "`founder profile` shows everything known; `founder onboard` picks up "
+        "at the first question you have not answered."
+    )
 
 
 @app.command()

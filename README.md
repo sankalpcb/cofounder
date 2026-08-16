@@ -102,7 +102,8 @@ uv sync
 cp .env.example .env          # then fill in the keys
 uv run founder migrate        # applies anything the container's volume missed
 
-uv run founder onboard        # the interview: seven questions, then follow-ups
+uv run founder onboard        # the interview: six questions, then follow-ups
+                              # Ctrl+Z stops; running it again picks up where you left off
 uv run founder profile        # what the system knows, and where it learned it
 uv run founder reset          # forget this founder entirely, and start over
 uv run founder reset --onboard  # ...and go straight back into the interview
@@ -217,17 +218,56 @@ agent's, pointed at a different kind of source.
    true.
 
 The interview opens by asking where the founder already exists in writing, and
-then invites them to paste it — a LinkedIn About section is their own account
-of what they shipped and who they know, which is more specific than anything
-they will type from memory at question four. URLs are pulled out by a regex and
-never sent to a model: a model that alters one character of a URL produces a
-link that looks right and resolves to nothing.
+then goes and reads it. A LinkedIn About section is the founder's own account
+of what they shipped and who they know, written with more care than anything
+they will type from memory at question four — and asking them to paste it back
+is asking for something the system can fetch itself. URLs are pulled out by a
+regex and never sent to a model to find: a model that alters one character of a
+URL produces a link that looks right and resolves to nothing.
 
-That paste is also why the interview does not read answers through
+Pages are fetched through Tavily's extract endpoint, which reaches LinkedIn —
+an anonymous GET gets a 999 and nothing else. Each page is cached in `sources`
+before it is mined, so the text a fact quotes is still on disk when something
+later asks what the fact rests on, and every fact read off a page is stored
+against that URL rather than as `stated_by_founder`: the founder wrote it, but
+not here, and the difference is worth keeping.
+
+Most of a fetched page is furniture. Navigation, sign-in links, avatars, and
+the `N/A` LinkedIn returns for every section left blank are all quotable, which
+would make the verbatim-quote rule worthless — a fact can cite a nav menu and
+pass. So pages are scrubbed before the model sees them, and one that has
+nothing left is treated as a link that failed rather than a page that was read.
+
+What could not be read is the only thing the founder is asked to paste, and the
+question names it — and, when there is one to give, says why: *"I could not
+read https://linkedin.com/in/you (401 Client Error: Unauthorized)"*. A dead
+page, an expired key and a timeout otherwise arrive as the same sentence, and
+two of those three are fixable in a minute by someone who knows which one they
+have. A founder whose links all came back never sees the question; a founder
+with no `TAVILY_API_KEY` sees it for every link, told exactly that, which is
+the interview this system had before it could read anything.
+
+That fallback is also why the interview does not read answers through
 `typer.prompt`. A terminal in canonical mode caps a line at `PC_MAX_CANON` —
 1024 bytes on macOS — and silently stops accepting characters past it, so the
 founder with the most to say was the one the prompt refused. `prompt.py` runs
 the terminal in raw mode instead, where there is no such buffer.
+
+The interview can be walked out of at any question. Ctrl+Z, Ctrl+C and Ctrl+D
+all end it the same way, and none of them lose anything: facts are written per
+question and turns per exchange, so what is stored is whatever was answered
+before the key was pressed. Ctrl+Z deliberately does not suspend the process —
+a stopped job dies with SIGHUP when its terminal closes, and closing the
+terminal is the next thing a founder pressing that key tends to do.
+
+`founder onboard` then picks up at the first question not yet answered. It
+knows which those are from the transcript rather than from a progress column:
+the interview writes its turn once an answer is in hand and abandoning happens
+before that line, so a question in the transcript is a question that is done.
+A question answered with a blank line counts as done too — the founder declined
+it, and re-asking what they declined is a poor welcome back. Follow-up
+questions are not resumable; they are generated from an answer at runtime, so a
+founder who stops mid-thread resumes at the next unanswered opener.
 
 Nothing here is a one-way door: `founder reset` deletes a founder and
 everything that hangs off them, so an interview that went wrong can be started

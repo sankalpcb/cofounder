@@ -45,6 +45,7 @@ from founder.memory.records import (
     inferred_by,
 )
 from founder.models import Capability, Tier
+from founder.tools.extract import Extractor, Page
 
 AGENT_NAME = "onboarding"
 
@@ -53,21 +54,15 @@ AGENT_NAME = "onboarding"
 #: answer concretely, and a founder who has answered one concrete question
 #: answers the next one concretely too.
 #:
-#: The two link questions come before all of them, and are a pair: the first
-#: collects URLs, the second invites the founder to paste what is behind them.
-#: A pasted profile is the founder's own account of what they shipped and who
-#: they know, which is more specific than anything they will type from memory
-#: at question four.
+#: The link question comes before all of them. What is behind those URLs is
+#: the founder's own account of what they shipped and who they know, written
+#: with more care than anything they will type from memory at question four —
+#: so the interview reads them rather than asking for them to be pasted back.
 OPENING_QUESTIONS: tuple[tuple[FactKind, str], ...] = (
     (
         FactKind.LINK,
         "Where do you already exist in writing? LinkedIn, GitHub, a personal site, "
         "anywhere you have written about what you do. Paste the URLs.",
-    ),
-    (
-        FactKind.SKILL,
-        "Paste the text of your LinkedIn About and experience sections, or whatever "
-        "you have written about your work. Length is fine — paste all of it.",
     ),
     (
         FactKind.SKILL,
@@ -94,6 +89,27 @@ OPENING_QUESTIONS: tuple[tuple[FactKind, str], ...] = (
         "that rules an idea out regardless of how good it is.",
     ),
 )
+
+#: Asked only about the URLs that could not be read, and naming them. The
+#: founder whose links all came back never sees it; the one whose site was
+#: down is told which link failed rather than being asked again for
+#: everything, and the founder with no Tavily key configured gets the
+#: interview the system had before it could read anything at all.
+PASTE_FALLBACK = (
+    "I could not read {urls}{because}. Paste the text of your LinkedIn About and "
+    "experience sections, or whatever you have written about your work. Length is "
+    "fine — paste all of it."
+)
+
+#: Said when there is no reader at all. The likeliest cause of a link going
+#: unread, and the only one on this list the founder can fix in a minute.
+NO_KEY = "no TAVILY_API_KEY is configured"
+
+#: A dead page, an expired key and a timeout otherwise arrive as the same
+#: sentence, and only two of the three are worth the founder's attention.
+#: Truncated because some clients put an entire response body in the message,
+#: and a question that has to be scrolled is a question that goes unanswered.
+REASON_LIMIT = 120
 
 #: A ceiling on the whole interview, opening questions included. Long
 #: interviews are abandoned halfway, and half an interview is worse than a
@@ -216,10 +232,13 @@ class Onboarding:
         model: Model,
         store,
         max_questions: int = DEFAULT_MAX_QUESTIONS,
+        extractor: Extractor | None = None,
     ) -> None:
         self._model = model
         self._store = store
         self._max_questions = max_questions
+        # Optional: no Tavily key means no reading, not no interview.
+        self._extractor = extractor
 
     def run(
         self, *, founder_id: uuid.UUID, ask: Ask, now: datetime | None = None
@@ -234,7 +253,15 @@ class Onboarding:
         # Each opening question targets a kind, and the model is told which:
         # that is a strong prior the interview has and the model does not.
         # Follow-ups target nothing in particular, so they carry None.
-        pending: list[tuple[FactKind | None, str]] = list(OPENING_QUESTIONS)
+        #
+        # Openers already answered are dropped rather than asked again. The
+        # transcript is the record of how far a previous sitting got: the
+        # turn is written once an answer is in hand, and abandoning happens
+        # before that, so a question in there is a question that is done.
+        answered = self._store.questions_asked(founder_id, agent=AGENT_NAME)
+        pending: list[tuple[FactKind | None, str]] = [
+            opener for opener in OPENING_QUESTIONS if opener[1] not in answered
+        ]
         saved: list[ProfileFact] = []
         discarded: list[ExtractedFact] = []
         asked = 0
@@ -258,7 +285,22 @@ class Onboarding:
             self._store.append_turn(founder_id=founder_id, role=Role.FOUNDER, body=answer)
 
             if target is FactKind.LINK:
-                saved.extend(self._store_links(founder_id, answer, at))
+                urls = urls_in(answer)
+                saved.extend(self._store_links(founder_id, urls, at))
+                unread, why = self._read_links(founder_id, urls, at, saved, discarded)
+                if unread:
+                    # Next, not last: this used to be question two, and it is
+                    # still the question whose answer is worth the most.
+                    pending.insert(
+                        0,
+                        (
+                            FactKind.SKILL,
+                            PASTE_FALLBACK.format(
+                                urls=", ".join(unread),
+                                because=f" ({why})" if why else "",
+                            ),
+                        ),
+                    )
                 continue
 
             extraction = self._model.structured(
@@ -282,10 +324,69 @@ class Onboarding:
 
         return OnboardingResult(saved=saved, discarded=discarded, questions_asked=asked)
 
+    def _read_links(
+        self,
+        founder_id: uuid.UUID,
+        urls: list[str],
+        at: datetime,
+        saved: list[ProfileFact],
+        discarded: list[ExtractedFact],
+    ) -> tuple[list[str], str | None]:
+        """Read what is behind the URLs, and say which stayed shut and why.
+
+        The reason is None when Tavily reported the URL as unfetchable without
+        elaborating: there is nothing to pass on, and inventing something
+        would be worse than the bare sentence.
+
+        Each page is cached before it is mined, so the text a fact quotes is
+        still on disk when something later asks what the fact was based on —
+        the same bargain the research agent makes with the pages it cites.
+
+        A page is mined exactly as an answer is: same prompt, same schema,
+        same verbatim-quote check. What differs is provenance, and only for
+        facts the model was told rather than concluded. A line from a
+        founder's About section is that founder's own words, so it is stored
+        against the URL — neither `stated_by_founder`, which would credit the
+        interview with something said outside it, nor `inferred:onboarding`,
+        which would cap at 0.7 a sentence the founder wrote themselves.
+        """
+        if self._extractor is None:
+            return urls, NO_KEY
+
+        try:
+            outcome = self._extractor.extract(urls)
+        except Exception as exc:
+            # Broad on purpose. Whatever went wrong out there — a timeout, a
+            # 502, a quota — the founder is sitting at a prompt halfway
+            # through an interview, and the recovery is the same in every
+            # case: ask them for what could not be read. What differs is what
+            # they can do about it afterwards, which is why the reason travels
+            # with the question instead of being swallowed here.
+            return urls, _reason(exc)
+
+        for page in outcome.pages:
+            self._store.save_source(
+                founder_id=founder_id, url=page.url, title=page.title, body=page.body
+            )
+            extraction = self._model.structured(
+                tier=Tier.STRONG,
+                schema=Extraction,
+                system=SYSTEM_PROMPT,
+                user=_page_prompt(page),
+                requires={Capability.STRUCTURED_OUTPUT},
+            )
+            for extracted in extraction.facts:
+                if not quote_is_supported(extracted.evidence_span, page.body):
+                    discarded.append(extracted)
+                    continue
+                saved.append(self._store_fact(founder_id, extracted, at, stated_source=page.url))
+
+        return outcome.failed, None
+
     def _store_links(
-        self, founder_id: uuid.UUID, answer: str, at: datetime
+        self, founder_id: uuid.UUID, urls: list[str], at: datetime
     ) -> list[ProfileFact]:
-        """Store every URL in the answer, without asking a model to find them.
+        """Store every URL the founder gave, without asking a model to find them.
 
         There is no judgement here to delegate — a URL in an answer is a URL —
         and delegating it costs more than a call. A model that alters one
@@ -304,18 +405,22 @@ class Onboarding:
                 observed_at=at,
                 stale_after=None,
             )
-            for url in urls_in(answer)
+            for url in urls
         ]
 
     def _store_fact(
-        self, founder_id: uuid.UUID, extracted: ExtractedFact, at: datetime
+        self,
+        founder_id: uuid.UUID,
+        extracted: ExtractedFact,
+        at: datetime,
+        stated_source: str = STATED_BY_FOUNDER,
     ) -> ProfileFact:
         return self._store.save_profile_fact(
             founder_id=founder_id,
             kind=extracted.kind,
             value=extracted.value,
             confidence=confidence_for(extracted),
-            source=inferred_by(AGENT_NAME) if extracted.inferred else STATED_BY_FOUNDER,
+            source=inferred_by(AGENT_NAME) if extracted.inferred else stated_source,
             observed_at=at,
             stale_after=stale_after_for(extracted, at),
         )
@@ -363,6 +468,36 @@ def stale_after_for(extracted: ExtractedFact, at: datetime) -> datetime | None:
     if days is None and extracted.kind in VOLATILE_KINDS:
         days = DEFAULT_STALE_AFTER_DAYS
     return at + timedelta(days=days) if days else None
+
+
+def _reason(exc: Exception) -> str:
+    """What went wrong, short enough to sit inside a question.
+
+    The class name is the fallback rather than the first choice: `HTTPError`
+    alone says nothing, while "401 Client Error: Unauthorized" tells a founder
+    their key is the problem. Some exceptions carry no message at all, and for
+    those the class name is all there is.
+    """
+    detail = " ".join(str(exc).split()) or exc.__class__.__name__
+    if len(detail) <= REASON_LIMIT:
+        return detail
+    return detail[: REASON_LIMIT - 1].rstrip() + "…"
+
+
+def _page_prompt(page: Page) -> str:
+    """A fetched page, framed as what it is.
+
+    Not passed off as an interview answer. The model is told it is reading a
+    profile the founder published, because that changes what it should take
+    from the text: a job title on a page is a claim the founder stands behind,
+    and a heading on the same page is furniture.
+    """
+    return (
+        f"The founder published this page about themselves at {page.url}. Read it "
+        "the way you would read an answer they gave you, and record what it "
+        "supports.\n\n"
+        f"{page.body}"
+    )
 
 
 def _prompt(question: str, answer: str, target: FactKind | None = None) -> str:

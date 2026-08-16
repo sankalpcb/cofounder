@@ -466,6 +466,15 @@ class PostgresStore:
             )
             return [_turn(row) for row in cur.fetchall()]
 
+    def questions_asked(self, founder_id: uuid.UUID, *, agent: str) -> set[str]:
+        with self._connect() as conn, conn.cursor() as cur:
+            cur.execute(
+                "SELECT DISTINCT body FROM conversations"
+                " WHERE founder_id = %s AND agent = %s AND role = 'agent'",
+                (founder_id, agent),
+            )
+            return {row[0] for row in cur.fetchall()}
+
     def search_turns(
         self, founder_id: uuid.UUID, query: str, *, limit: int = 10
     ) -> list[ConversationTurn]:

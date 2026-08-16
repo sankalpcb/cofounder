@@ -11,6 +11,7 @@ question that must not cost the founder what they already answered.
 """
 
 import io
+import threading
 from contextlib import contextmanager
 
 import pytest
@@ -131,3 +132,47 @@ def test_enter_is_bound_rather_than_left_to_the_multiline_default():
         bindings = session.app.key_bindings.get_bindings_for_keys((Keys.ControlM,))
 
     assert bindings, "Enter must be bound explicitly, not left to the default"
+
+
+def _prompt_within(session, seconds: float = 5.0):
+    """Read one answer, failing rather than hanging if the key does nothing.
+
+    A key that is swallowed leaves ``prompt`` waiting for input that is never
+    coming. Off the main thread that is a test which fails in five seconds;
+    on it, it is a suite that never finishes.
+    """
+    outcome: dict = {}
+
+    def read() -> None:
+        try:
+            outcome["answer"] = session.prompt()
+        except BaseException as exc:  # noqa: BLE001 - re-raised on the caller
+            outcome["error"] = exc
+
+    thread = threading.Thread(target=read, daemon=True)
+    thread.start()
+    thread.join(seconds)
+
+    assert not thread.is_alive(), "the prompt is still waiting: the key did nothing"
+    if "error" in outcome:
+        raise outcome["error"]
+    return outcome["answer"]
+
+
+def test_ctrl_z_ends_the_interview_rather_than_being_swallowed():
+    # Not a suspend. A suspended job dies with SIGHUP when its terminal
+    # closes, which is exactly what a founder pressing this key is about to
+    # do — so it exits the way Ctrl-D does, leaving nothing behind to kill.
+    with piped("\x1a") as session:
+        with pytest.raises(EOFError):
+            _prompt_within(session)
+
+
+def test_ctrl_z_mid_answer_still_ends_the_interview():
+    # The founder is halfway through typing when they decide to stop. What
+    # they had typed is not an answer, and what they answered before it is
+    # already stored.
+    with piped("half a thought\x1a") as session:
+        with pytest.raises(EOFError):
+            _prompt_within(session)
+

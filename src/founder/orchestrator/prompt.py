@@ -26,7 +26,10 @@ from founder.agents.onboarding import Abandoned
 
 #: Shown once per process. A hint repeated before every question reads as an
 #: instruction the founder is failing to follow.
-_HINT = "(Enter submits · Alt+Enter for a new line · paste of any length is fine)"
+_HINT = (
+    "(Enter submits · Alt+Enter for a new line · paste of any length is fine · "
+    "Ctrl+Z stops here and keeps what you have said)"
+)
 
 
 def _bindings() -> KeyBindings:
@@ -48,6 +51,17 @@ def _bindings() -> KeyBindings:
     @keys.add("escape", "enter")
     def _(event) -> None:
         event.current_buffer.insert_text("\n")
+
+    @keys.add("c-z")
+    def _(event) -> None:
+        # Deliberately not a suspend. Ctrl+Z conventionally stops a job and
+        # hands the shell back, but a stopped job dies with SIGHUP when its
+        # terminal closes — and closing the terminal is the next thing the
+        # founder pressing this key is going to do. Exiting instead leaves
+        # nothing behind to be killed, and everything answered is already
+        # stored. Raised as EOFError so this key, Ctrl-C and Ctrl-D all end
+        # the interview through one path rather than three.
+        event.app.exit(exception=EOFError)
 
     return keys
 

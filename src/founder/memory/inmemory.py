@@ -339,6 +339,13 @@ class InMemoryStore:
         found = [turn for turn in self._turns if turn.founder_id == founder_id]
         return self._newest_first(found, key=lambda turn: turn.created_at)[:limit]
 
+    def questions_asked(self, founder_id: uuid.UUID, *, agent: str) -> set[str]:
+        return {
+            turn.body
+            for turn in self._turns
+            if turn.founder_id == founder_id and turn.role is Role.AGENT and turn.agent == agent
+        }
+
     def search_turns(
         self, founder_id: uuid.UUID, query: str, *, limit: int = 10
     ) -> list[ConversationTurn]:

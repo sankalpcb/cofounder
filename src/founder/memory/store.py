@@ -179,6 +179,16 @@ class MemoryStore(Protocol):
         """The most recent turns, newest first."""
         ...
 
+    def questions_asked(self, founder_id: uuid.UUID, *, agent: str) -> set[str]:
+        """Every question ``agent`` has put to this founder and had answered.
+
+        What lets an abandoned interview be resumed without a second place to
+        record how far it got. The transcript already knows: onboarding writes
+        its turn after an answer arrives, so a question in here is a question
+        that was answered, and one that is not is one still owed.
+        """
+        ...
+
     def search_turns(
         self, founder_id: uuid.UUID, query: str, *, limit: int = 10
     ) -> list[ConversationTurn]:

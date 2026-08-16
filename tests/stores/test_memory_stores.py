@@ -272,6 +272,39 @@ def test_a_turn_records_which_agent_spoke(store: MemoryStore, founder: uuid.UUID
     assert turn.agent == "market_research"
 
 
+def test_questions_asked_returns_what_one_agent_put_to_the_founder(
+    store: MemoryStore, founder: uuid.UUID
+):
+    # What lets an abandoned interview be resumed: the transcript already
+    # records every question that got an answer, so nothing else has to.
+    store.append_turn(
+        founder_id=founder, role=Role.AGENT, body="What have you shipped?", agent="onboarding"
+    )
+    store.append_turn(founder_id=founder, role=Role.FOUNDER, body="A payments integration")
+
+    assert store.questions_asked(founder, agent="onboarding") == {"What have you shipped?"}
+
+
+def test_questions_asked_ignores_other_agents_and_the_founders_own_words(
+    store: MemoryStore, founder: uuid.UUID
+):
+    # A founder who happens to type a question back is not asking themselves
+    # one, and a dossier headline from another agent is not an interview
+    # question. Either one counted would silently skip an opener.
+    store.append_turn(
+        founder_id=founder, role=Role.AGENT, body="Dossier ready", agent="market_research"
+    )
+    store.append_turn(founder_id=founder, role=Role.FOUNDER, body="What have you shipped?")
+
+    assert store.questions_asked(founder, agent="onboarding") == set()
+
+
+def test_questions_asked_is_empty_for_a_founder_who_has_said_nothing(
+    store: MemoryStore, founder: uuid.UUID
+):
+    assert store.questions_asked(founder, agent="onboarding") == set()
+
+
 def test_search_finds_the_turn_that_shares_the_most_terms(store: MemoryStore, founder: uuid.UUID):
     store.append_turn(founder_id=founder, role=Role.FOUNDER, body="I want to work on dental billing")
     store.append_turn(founder_id=founder, role=Role.FOUNDER, body="Maybe something about logistics")

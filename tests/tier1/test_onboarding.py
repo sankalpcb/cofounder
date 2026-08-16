@@ -12,12 +12,14 @@ from datetime import datetime, timedelta, timezone
 from founder.agents.onboarding import (
     OPENING_QUESTIONS,
     AGENT_NAME,
+    Abandoned,
     Extraction,
     ExtractedFact,
     Onboarding,
 )
 from founder.memory.inmemory import InMemoryStore
 from founder.memory.records import FactKind, Role
+from founder.tools.extract import ExtractOutcome, Page
 
 NOW = datetime(2026, 8, 16, tzinfo=timezone.utc)
 
@@ -208,14 +210,14 @@ def test_the_model_is_told_which_kind_a_question_was_fishing_for():
 
 def test_a_follow_up_carries_no_target_because_it_has_none():
     # Follow-ups queue behind the remaining openers, so every kind is asked
-    # about before any thread is pursued in depth. Seven openers, of which the
-    # link question never reaches the model, so the follow-up is prompt seven.
+    # about before any thread is pursued in depth. Six openers, of which the
+    # link question never reaches the model, so the follow-up is prompt six.
     model = FakeModel(Extraction(facts=[], follow_up="Which of those did you own end to end?"))
 
-    run(model, max_questions=8)
+    run(model, max_questions=7)
 
-    assert len(model.prompts) == 7
-    assert "was asked to learn about" not in model.prompts[6]
+    assert len(model.prompts) == 6
+    assert "was asked to learn about" not in model.prompts[5]
 
 
 def test_the_links_answer_is_stored_without_asking_the_model():
@@ -289,19 +291,25 @@ def test_the_interview_asks_for_links_before_anything_else():
     )
 
     assert "Paste the URLs" in asked[0]
-    assert "About and experience" in asked[1]
+    assert "actually built or shipped" in asked[1]
 
 
-def test_the_paste_question_is_mined_for_skills_like_any_other_answer():
-    # The question the input fix exists for: a pasted profile is long, and it
-    # is the founder's own account of what they have shipped.
+def test_a_pasted_profile_is_mined_for_skills_like_any_other_answer():
+    # The fallback still has to earn its place: what the founder pastes when a
+    # link could not be read is long, and it is their own account of what they
+    # have shipped.
     model = FakeModel(Extraction(facts=[a_fact()]))
+    extractor = FakeExtractor(ExtractOutcome(failed=[LINK]))
 
-    _, _, result = run(model, max_questions=2)
+    store = InMemoryStore()
+    founder = store.ensure_founder("test")
+    answers = iter([LINK, ANSWER])
+    result = Onboarding(model=model, store=store, extractor=extractor, max_questions=2).run(
+        founder_id=founder, ask=lambda question: next(answers), now=NOW
+    )
 
-    assert "About and experience" in model.prompts[0]
     assert "founder's skill" in model.prompts[0]
-    assert [f.kind for f in result.saved] == [FactKind.SKILL]
+    assert [f.kind for f in result.saved] == [FactKind.LINK, FactKind.SKILL]
 
 
 def test_an_abandoned_interview_keeps_what_it_already_learned():
@@ -327,3 +335,367 @@ def test_an_abandoned_interview_keeps_what_it_already_learned():
     assert result.questions_asked == 2
     assert len(result.saved) == 2
     assert len(store.profile_facts(founder, now=NOW)) == 2
+
+
+# -- links the system reads for itself -------------------------------------
+
+LINK = "https://linkedin.com/in/me"
+PAGE_BODY = f"## About\n{ANSWER}"
+
+
+class FakeExtractor:
+    """Returns a canned outcome, and records the URLs it was handed."""
+
+    def __init__(self, outcome: ExtractOutcome) -> None:
+        self._outcome = outcome
+        self.calls: list[list[str]] = []
+
+    def extract(self, urls: list[str]) -> ExtractOutcome:
+        self.calls.append(urls)
+        return self._outcome
+
+
+class RecordingStore(InMemoryStore):
+    """The real in-memory store, plus a note of every page cached through it."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.saved_sources: list[dict] = []
+
+    def save_source(self, **kwargs):
+        self.saved_sources.append(kwargs)
+        return super().save_source(**kwargs)
+
+
+def a_page(url: str = LINK, body: str = PAGE_BODY) -> Page:
+    return Page(url=url, title="Me", body=body)
+
+
+def test_the_founder_is_no_longer_asked_to_paste_their_own_profile():
+    # The question the system can answer for itself, by reading the URL it
+    # was already given.
+    assert not any("paste all of it" in question for _, question in OPENING_QUESTIONS)
+
+
+def test_the_links_the_founder_gave_are_the_ones_fetched():
+    extractor = FakeExtractor(ExtractOutcome(pages=[a_page()]))
+
+    run(FakeModel(), answer=f"I'm at {LINK}", extractor=extractor, max_questions=1)
+
+    assert extractor.calls == [[LINK]]
+
+
+def test_a_fetched_page_is_cached_so_a_second_run_need_not_refetch_it():
+    store = RecordingStore()
+    extractor = FakeExtractor(ExtractOutcome(pages=[a_page()]))
+
+    run(FakeModel(), answer=LINK, store=store, extractor=extractor, max_questions=1)
+
+    assert store.saved_sources[0]["url"] == LINK
+    assert store.saved_sources[0]["body"] == PAGE_BODY
+
+
+def test_a_fact_read_off_a_page_cites_the_page_rather_than_the_founder():
+    # The founder did not say this in the interview; a page they wrote did.
+    # Recording it as `stated_by_founder` would credit the interview with a
+    # provenance it does not have.
+    extractor = FakeExtractor(ExtractOutcome(pages=[a_page()]))
+
+    _, _, result = run(
+        FakeModel(Extraction(facts=[a_fact()])),
+        answer=LINK,
+        extractor=extractor,
+        max_questions=1,
+    )
+
+    skills = [fact for fact in result.saved if fact.kind is FactKind.SKILL]
+    assert [fact.source for fact in skills] == [LINK]
+
+
+def test_a_fact_a_page_does_not_support_is_discarded_like_any_other():
+    # The groundedness rule is the same whoever produced the text: a quote
+    # that is not on the page is an invention, however plausible it reads.
+    invented = a_fact(value="deep expertise in AI", evidence_span="I have deep expertise in AI")
+    extractor = FakeExtractor(ExtractOutcome(pages=[a_page()]))
+
+    _, _, result = run(
+        FakeModel(Extraction(facts=[invented])),
+        answer=LINK,
+        extractor=extractor,
+        max_questions=1,
+    )
+
+    assert [fact.kind for fact in result.saved] == [FactKind.LINK]
+    assert result.discarded == [invented]
+
+
+def test_a_link_that_could_not_be_read_is_the_one_the_founder_is_asked_about():
+    extractor = FakeExtractor(ExtractOutcome(failed=[LINK]))
+    asked: list[str] = []
+
+    store = InMemoryStore()
+    founder = store.ensure_founder("test")
+    Onboarding(model=FakeModel(), store=store, extractor=extractor, max_questions=2).run(
+        founder_id=founder,
+        ask=lambda question: asked.append(question) or LINK,
+        now=NOW,
+    )
+
+    assert LINK in asked[1]
+    assert "paste" in asked[1].lower()
+
+
+def test_a_link_that_was_read_is_not_asked_about_again():
+    extractor = FakeExtractor(ExtractOutcome(pages=[a_page()]))
+    asked: list[str] = []
+
+    store = InMemoryStore()
+    founder = store.ensure_founder("test")
+    Onboarding(model=FakeModel(), store=store, extractor=extractor, max_questions=2).run(
+        founder_id=founder,
+        ask=lambda question: asked.append(question) or LINK,
+        now=NOW,
+    )
+
+    assert "paste" not in asked[1].lower()
+
+
+def test_without_an_extractor_the_founder_is_asked_to_paste():
+    # No Tavily key configured. Onboarding degrades to the question it used
+    # to ask rather than losing the profile entirely.
+    asked: list[str] = []
+
+    store = InMemoryStore()
+    founder = store.ensure_founder("test")
+    Onboarding(model=FakeModel(), store=store, max_questions=2).run(
+        founder_id=founder,
+        ask=lambda question: asked.append(question) or LINK,
+        now=NOW,
+    )
+
+    assert "paste" in asked[1].lower()
+
+
+def test_a_founder_with_no_links_is_not_asked_to_paste_what_does_not_exist():
+    extractor = FakeExtractor(ExtractOutcome())
+    asked: list[str] = []
+
+    store = InMemoryStore()
+    founder = store.ensure_founder("test")
+    Onboarding(model=FakeModel(), store=store, extractor=extractor, max_questions=2).run(
+        founder_id=founder,
+        ask=lambda question: asked.append(question) or "I don't have anything online",
+        now=NOW,
+    )
+
+    assert extractor.calls == [[]]
+    assert "paste" not in asked[1].lower()
+
+
+class BrokenExtractor:
+    def extract(self, urls: list[str]) -> ExtractOutcome:
+        raise RuntimeError("502 Bad Gateway")
+
+
+def test_an_extractor_that_falls_over_costs_the_founder_a_question_not_the_interview():
+    # Tavily being down is not a reason to lose an interview the founder is
+    # halfway through. The links they gave are already stored; what could not
+    # be read becomes the question it would have been with no key at all.
+    asked: list[str] = []
+
+    store = InMemoryStore()
+    founder = store.ensure_founder("test")
+    result = Onboarding(
+        model=FakeModel(), store=store, extractor=BrokenExtractor(), max_questions=2
+    ).run(
+        founder_id=founder,
+        ask=lambda question: asked.append(question) or LINK,
+        now=NOW,
+    )
+
+    assert [fact.kind for fact in result.saved] == [FactKind.LINK]
+    assert LINK in asked[1]
+    assert "paste" in asked[1].lower()
+
+
+# -- resuming an interview that was walked away from ------------------------
+
+
+def test_a_second_run_does_not_ask_again_what_was_already_answered():
+    # The founder who quit at question three comes back. Re-asking what they
+    # already sat through is the surest way to make them quit again.
+    store = InMemoryStore()
+    founder = store.ensure_founder("test")
+    first: list[str] = []
+
+    def stop_after_two(question: str) -> str:
+        first.append(question)
+        if len(first) == 3:
+            raise Abandoned
+        return ANSWER
+
+    Onboarding(model=FakeModel(), store=store).run(
+        founder_id=founder, ask=stop_after_two, now=NOW
+    )
+
+    resumed: list[str] = []
+    Onboarding(model=FakeModel(), store=store).run(
+        founder_id=founder,
+        ask=lambda question: resumed.append(question) or ANSWER,
+        now=NOW,
+    )
+
+    assert first[:2] == [question for _, question in OPENING_QUESTIONS[:2]]
+    assert resumed[: len(OPENING_QUESTIONS) - 2] == [
+        question for _, question in OPENING_QUESTIONS[2:]
+    ]
+
+
+def test_the_question_abandoned_on_is_asked_again_because_it_was_never_answered():
+    # Abandoning happens before the turn is written, so the question the
+    # founder walked away from is still owed rather than counted as done.
+    store = InMemoryStore()
+    founder = store.ensure_founder("test")
+    first: list[str] = []
+
+    def stop_at_the_third(question: str) -> str:
+        first.append(question)
+        if len(first) == 3:
+            raise Abandoned
+        return ANSWER
+
+    Onboarding(model=FakeModel(), store=store).run(
+        founder_id=founder, ask=stop_at_the_third, now=NOW
+    )
+
+    resumed: list[str] = []
+    Onboarding(model=FakeModel(), store=store).run(
+        founder_id=founder,
+        ask=lambda question: resumed.append(question) or ANSWER,
+        now=NOW,
+    )
+
+    assert resumed[0] == first[2]
+
+
+def test_a_question_the_founder_skipped_is_not_asked_again():
+    # An empty answer still writes the agent's turn: the founder declined,
+    # and a resume that re-asks what they declined punishes them for coming
+    # back.
+    store = InMemoryStore()
+    founder = store.ensure_founder("test")
+
+    Onboarding(model=FakeModel(), store=store, max_questions=2).run(
+        founder_id=founder, ask=lambda question: "", now=NOW
+    )
+
+    resumed: list[str] = []
+    Onboarding(model=FakeModel(), store=store).run(
+        founder_id=founder,
+        ask=lambda question: resumed.append(question) or "",
+        now=NOW,
+    )
+
+    assert resumed == [question for _, question in OPENING_QUESTIONS[2:]]
+
+
+def test_a_finished_interview_asks_nothing_the_second_time():
+    store = InMemoryStore()
+    founder = store.ensure_founder("test")
+    run(FakeModel(), store=store)
+
+    _, _, result = run(FakeModel(), store=store)
+
+    assert result.questions_asked == 0
+
+
+def test_another_agents_turns_do_not_count_as_interview_questions():
+    # The transcript is shared. A dossier headline that happened to match an
+    # opener would silently cost the founder that question.
+    store = InMemoryStore()
+    founder = store.ensure_founder("test")
+    store.append_turn(
+        founder_id=founder,
+        role=Role.AGENT,
+        body=OPENING_QUESTIONS[1][1],
+        agent="market_research",
+    )
+
+    asked: list[str] = []
+    Onboarding(model=FakeModel(), store=store).run(
+        founder_id=founder,
+        ask=lambda question: asked.append(question) or ANSWER,
+        now=NOW,
+    )
+
+    assert OPENING_QUESTIONS[1][1] in asked
+
+
+# -- saying why a link could not be read ------------------------------------
+
+
+def _ask_recording(asked: list[str], answer: str = LINK):
+    def ask(question: str) -> str:
+        asked.append(question)
+        return answer
+
+    return ask
+
+
+def test_a_broken_extractor_says_what_broke():
+    # "I could not read your LinkedIn" is the same sentence for a dead page,
+    # an expired key and a timeout. Told which, the founder can fix the two
+    # that are fixable instead of pasting round the problem forever.
+    asked: list[str] = []
+    store = InMemoryStore()
+
+    Onboarding(
+        model=FakeModel(), store=store, extractor=BrokenExtractor(), max_questions=2
+    ).run(founder_id=store.ensure_founder("test"), ask=_ask_recording(asked), now=NOW)
+
+    assert "502 Bad Gateway" in asked[1]
+
+
+def test_a_missing_key_is_named_as_the_reason():
+    # The likeliest cause, and the one the founder can do something about.
+    asked: list[str] = []
+    store = InMemoryStore()
+
+    Onboarding(model=FakeModel(), store=store, max_questions=2).run(
+        founder_id=store.ensure_founder("test"), ask=_ask_recording(asked), now=NOW
+    )
+
+    assert "TAVILY_API_KEY" in asked[1]
+
+
+def test_a_page_tavily_simply_could_not_fetch_offers_no_excuse_it_does_not_have():
+    # Tavily reported the URL as failed without saying why. Inventing a reason
+    # would be worse than the bare sentence.
+    asked: list[str] = []
+    store = InMemoryStore()
+
+    Onboarding(
+        model=FakeModel(),
+        store=store,
+        extractor=FakeExtractor(ExtractOutcome(failed=[LINK])),
+        max_questions=2,
+    ).run(founder_id=store.ensure_founder("test"), ask=_ask_recording(asked), now=NOW)
+
+    assert "(" not in asked[1]
+
+
+def test_a_reason_too_long_to_read_is_cut_short():
+    # Some clients put a whole response body in the exception. A question the
+    # founder has to scroll is a question they will not answer.
+    class Verbose:
+        def extract(self, urls):
+            raise RuntimeError("x" * 500)
+
+    asked: list[str] = []
+    store = InMemoryStore()
+
+    Onboarding(model=FakeModel(), store=store, extractor=Verbose(), max_questions=2).run(
+        founder_id=store.ensure_founder("test"), ask=_ask_recording(asked), now=NOW
+    )
+
+    assert len(asked[1]) < 400

@@ -495,21 +495,24 @@ def test_scout_writes_every_detected_signal_down_surfaced_or_not(wire, monkeypat
 # -- tracing at the edge ------------------------------------------------------
 
 
-def a_traced(monkeypatch, wire):
-    """Wire the CLI up with a tracer a test can read back."""
-    from tests.conftest import RecordingTracer
+def a_traced(monkeypatch, wire, tracer):
+    """Wire the CLI up with a tracer a test can read back.
 
+    The tracer arrives as the fixture conftest already defines for it. Reaching
+    into ``tests.conftest`` to build one instead does not work: ``tests`` has
+    no ``__init__.py``, so pytest imports the file as top-level ``conftest``
+    and there is no ``tests`` package for the import to find.
+    """
     store = wire()
     an_idea(store, store.ensure_founder("me"))
-    tracer = RecordingTracer()
     monkeypatch.setattr(cli, "build_tracer", lambda settings: tracer)
     return store, tracer
 
 
-def test_a_command_flushes_the_tracer_before_it_exits(wire, monkeypatch):
+def test_a_command_flushes_the_tracer_before_it_exits(wire, monkeypatch, tracer):
     # The process is short-lived and the SDK buffers in the background, so an
     # unflushed exit loses the trace the run just wrote.
-    _, tracer = a_traced(monkeypatch, wire)
+    a_traced(monkeypatch, wire, tracer)
     stub(monkeypatch, "Validation", a_validation_result())
 
     result = runner.invoke(cli.app, ["validate", "ClinicBook"])
@@ -518,11 +521,11 @@ def test_a_command_flushes_the_tracer_before_it_exits(wire, monkeypatch):
     assert tracer.flushed == 1
 
 
-def test_a_command_that_fails_still_flushes_the_tracer(wire, monkeypatch):
+def test_a_command_that_fails_still_flushes_the_tracer(wire, monkeypatch, tracer):
     # A failed run is the one whose trace is most worth having.
     from founder.models import ModelError
 
-    _, tracer = a_traced(monkeypatch, wire)
+    a_traced(monkeypatch, wire, tracer)
 
     class Exploding:
         def __init__(self, **kwargs):
@@ -542,8 +545,8 @@ def test_a_command_that_fails_still_flushes_the_tracer(wire, monkeypatch):
     assert tracer.flushed == 1
 
 
-def test_a_specialist_command_opens_one_run_span(wire, monkeypatch):
-    _, tracer = a_traced(monkeypatch, wire)
+def test_a_specialist_command_opens_one_run_span(wire, monkeypatch, tracer):
+    a_traced(monkeypatch, wire, tracer)
     stub(monkeypatch, "Validation", a_validation_result())
 
     runner.invoke(cli.app, ["validate", "ClinicBook"])

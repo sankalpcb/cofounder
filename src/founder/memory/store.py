@@ -20,6 +20,7 @@ from founder.agents.contracts import Source
 from founder.memory.records import (
     ConversationTurn,
     Decision,
+    DeletedCounts,
     Direction,
     EvidenceItem,
     FactKind,
@@ -49,6 +50,16 @@ class MemoryStore(Protocol):
 
     def bodies(self, source_ids: Iterable[uuid.UUID]) -> dict[uuid.UUID, str]:
         """Return cached text for the ids that exist, omitting those that do not."""
+        ...
+
+    def delete_founder(self, founder_id: uuid.UUID) -> DeletedCounts:
+        """Remove a founder and everything that hangs off them, reporting the count.
+
+        Everything, not the interview's output alone: a founder starting over
+        who keeps their ideas keeps ideas argued for by a profile that no
+        longer exists. Deleting a founder who is already gone is not an error
+        and reports zeros, so a script may call it without checking first.
+        """
         ...
 
     # -- profile facts ------------------------------------------------------

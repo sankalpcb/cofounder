@@ -18,6 +18,7 @@ from founder.agents.contracts import Source
 from founder.memory.records import (
     ConversationTurn,
     Decision,
+    DeletedCounts,
     Direction,
     EvidenceItem,
     FactKind,
@@ -82,6 +83,45 @@ class InMemoryStore:
             for source_id in source_ids
             if source_id in self._sources
         }
+
+    def delete_founder(self, founder_id: uuid.UUID) -> DeletedCounts:
+        """The cascade Postgres gets from its foreign keys, written out.
+
+        Every list here is filtered on ``founder_id`` rather than reached
+        through the idea that owns it, because that is the property worth
+        holding: a delete scoped to the wrong column takes a stranger's memory
+        with it and nothing in the output says so.
+        """
+
+        def drop(rows: list, predicate) -> int:
+            keep = [row for row in rows if not predicate(row)]
+            removed = len(rows) - len(keep)
+            rows[:] = keep
+            return removed
+
+        mine = lambda row: row.founder_id == founder_id  # noqa: E731
+
+        doomed_sources = [key for key in self._by_hash if key[0] == founder_id]
+        for key in doomed_sources:
+            self._sources.pop(self._by_hash.pop(key).id, None)
+
+        counts = DeletedCounts(
+            facts=drop(self._facts, mine),
+            turns=drop(self._turns, mine),
+            ideas=drop(self._ideas, mine),
+            evidence=drop(self._evidence, mine),
+            decisions=drop(self._decisions, mine),
+            signals=drop(self._signals, mine),
+            sources=len(doomed_sources),
+        )
+
+        # The handle goes last and gets a new id next time it is used. Handing
+        # back the old id would hand back memory the founder asked to be rid of.
+        for handle, known in list(self._founders.items()):
+            if known == founder_id:
+                del self._founders[handle]
+
+        return counts
 
     # -- profile facts ------------------------------------------------------
 

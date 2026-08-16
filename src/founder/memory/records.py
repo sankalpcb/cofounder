@@ -14,6 +14,7 @@ the schema it is sent, not in a validator it cannot see.
 """
 
 import uuid
+from dataclasses import dataclass
 from datetime import datetime
 from enum import Enum
 from typing import Self
@@ -237,3 +238,46 @@ class Signal(BaseModel):
     status: SignalStatus
     detected_at: datetime
     surfaced_at: datetime | None = None
+
+
+@dataclass(frozen=True)
+class DeletedCounts:
+    """What a founder's memory contained, counted as it was removed.
+
+    Returned rather than discarded so the number shown to the founder before
+    the delete and the number of rows the delete removed are one measurement
+    taken once. A confirmation prompt quoting a separately-counted figure is a
+    confirmation that can be wrong about what it is asking permission for.
+    """
+
+    facts: int = 0
+    turns: int = 0
+    ideas: int = 0
+    evidence: int = 0
+    decisions: int = 0
+    signals: int = 0
+    sources: int = 0
+
+    def total(self) -> int:
+        return (
+            self.facts
+            + self.turns
+            + self.ideas
+            + self.evidence
+            + self.decisions
+            + self.signals
+            + self.sources
+        )
+
+    def lines(self) -> list[str]:
+        """Each non-empty count, labelled, for a confirmation prompt."""
+        labelled = (
+            (self.facts, "profile facts"),
+            (self.turns, "conversation turns"),
+            (self.ideas, "ideas"),
+            (self.evidence, "evidence items"),
+            (self.decisions, "decisions"),
+            (self.signals, "signals"),
+            (self.sources, "cached sources"),
+        )
+        return [f"{count} {label}" for count, label in labelled if count]

@@ -344,3 +344,110 @@ def test_surfacing_a_signal_records_when(store: MemoryStore, founder: uuid.UUID)
 
     assert surfaced.status is SignalStatus.SURFACED
     assert surfaced.surfaced_at == NOW
+
+
+# -- deletion --------------------------------------------------------------
+
+
+def a_populated_founder(store: MemoryStore, handle: str) -> uuid.UUID:
+    """One row in every table that hangs off a founder."""
+    founder = store.ensure_founder(handle)
+    idea = an_idea(store, founder)
+    a_fact(store, founder)
+    source = store.save_source(
+        founder_id=founder, url=f"https://example.com/{handle}", title="t", body="Clinics lose 4%."
+    )
+    store.save_evidence(
+        founder_id=founder,
+        idea_id=idea.id,
+        claim="Clinics lose 4% of revenue",
+        direction=Direction.SUPPORTS,
+        strength=Strength.PROOF,
+        gathered_by="market_research",
+        source_id=source.id,
+    )
+    store.save_decision(
+        founder_id=founder,
+        decision="Charge per clinic, not per seat",
+        rationale="Seat counts churn monthly",
+    )
+    store.append_turn(founder_id=founder, role=Role.FOUNDER, body="I ship Python daily")
+    store.save_signal(
+        founder_id=founder,
+        kind=SignalKind.PLATFORM,
+        summary="An API deprecation",
+        content_hash=f"hash-{handle}",
+        fit_score=0.9,
+    )
+    return founder
+
+
+def test_deleting_a_founder_removes_everything_that_hangs_off_them(store: MemoryStore):
+    founder = a_populated_founder(store, f"doomed-{uuid.uuid4()}")
+
+    store.delete_founder(founder)
+
+    assert store.profile_facts(founder) == []
+    assert store.ideas(founder) == []
+    assert store.decisions(founder) == []
+    assert store.turns(founder) == []
+    assert store.signals(founder) == []
+
+
+def test_deleting_a_founder_leaves_another_founder_untouched(store: MemoryStore):
+    # The half that fails silently: a delete scoped to the wrong column takes
+    # a stranger's memory with it and nothing in the output says so.
+    doomed = a_populated_founder(store, f"doomed-{uuid.uuid4()}")
+    bystander = a_populated_founder(store, f"bystander-{uuid.uuid4()}")
+
+    store.delete_founder(doomed)
+
+    assert len(store.profile_facts(bystander)) == 1
+    assert len(store.ideas(bystander)) == 1
+    assert len(store.decisions(bystander)) == 1
+    assert len(store.turns(bystander)) == 1
+    assert len(store.signals(bystander)) == 1
+
+
+def test_what_a_delete_reports_is_what_it_removed(store: MemoryStore):
+    founder = a_populated_founder(store, f"doomed-{uuid.uuid4()}")
+
+    counts = store.delete_founder(founder)
+
+    assert counts.facts == 1
+    assert counts.ideas == 1
+    assert counts.evidence == 1
+    assert counts.decisions == 1
+    assert counts.turns == 1
+    assert counts.signals == 1
+    assert counts.sources == 1
+    assert counts.total() == 7
+
+
+def test_deleting_a_founder_who_has_nothing_reports_nothing(store: MemoryStore):
+    founder = store.ensure_founder(f"empty-{uuid.uuid4()}")
+
+    counts = store.delete_founder(founder)
+
+    assert counts.total() == 0
+
+
+def test_a_deleted_founder_handle_is_free_to_start_over(store: MemoryStore):
+    # `reset` exists so the founder can be interviewed again. A handle that
+    # came back with its old id would hand them back the memory they wiped.
+    handle = f"restart-{uuid.uuid4()}"
+    first = a_populated_founder(store, handle)
+
+    store.delete_founder(first)
+    second = store.ensure_founder(handle)
+
+    assert second != first
+    assert store.profile_facts(second) == []
+
+
+def test_a_link_is_a_kind_the_store_accepts(store: MemoryStore, founder: uuid.UUID):
+    # The kind is constrained by a CHECK in the migration as well as by the
+    # enum, so this fails against a database that has not run 003.
+    fact = a_fact(store, founder, kind=FactKind.LINK, value="https://github.com/me", confidence=1.0)
+
+    assert store.profile_facts(founder) == [fact]

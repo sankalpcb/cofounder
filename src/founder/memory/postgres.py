@@ -14,6 +14,7 @@ from founder.agents.contracts import Source
 from founder.memory.records import (
     ConversationTurn,
     Decision,
+    DeletedCounts,
     Direction,
     EvidenceItem,
     FactKind,
@@ -146,6 +147,40 @@ class PostgresStore:
         with self._connect() as conn, conn.cursor() as cur:
             cur.execute("SELECT id, body FROM sources WHERE id = ANY(%s)", (ids,))
             return {row[0]: row[1] for row in cur.fetchall()}
+
+    #: Every table that hangs off a founder, counted before the cascade takes
+    #: them. Only the counting needs this list — the deleting is one statement
+    #: against `founders`, so a table added later is removed correctly whether
+    #: or not anybody remembers to add it here.
+    _OWNED_TABLES = (
+        ("facts", "profile_facts"),
+        ("turns", "conversations"),
+        ("ideas", "ideas"),
+        ("evidence", "evidence"),
+        ("decisions", "decisions"),
+        ("signals", "signals"),
+        ("sources", "sources"),
+    )
+
+    def delete_founder(self, founder_id: uuid.UUID) -> DeletedCounts:
+        counts: dict[str, int] = {}
+        with self._connect() as conn, conn.cursor() as cur:
+            # Counted in the same transaction as the delete, so the number
+            # reported is the number removed rather than the number a second
+            # look happened to find.
+            for field, table in self._OWNED_TABLES:
+                cur.execute(
+                    f"SELECT count(*) FROM {table} WHERE founder_id = %s",  # noqa: S608
+                    (founder_id,),
+                )
+                counts[field] = cur.fetchone()[0]
+
+            # One statement. Every other table references founders with
+            # ON DELETE CASCADE, and a hand-written list of deletes is a list
+            # that goes stale the next time a table is added.
+            cur.execute("DELETE FROM founders WHERE id = %s", (founder_id,))
+
+        return DeletedCounts(**counts)
 
     # -- profile facts ------------------------------------------------------
 

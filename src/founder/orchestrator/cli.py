@@ -18,7 +18,7 @@ from founder.agents.competitor import CompetitorAgent
 from founder.agents.critic import Critic
 from founder.agents.execution import Execution
 from founder.agents.ideation import Ideation
-from founder.agents.onboarding import DEFAULT_MAX_QUESTIONS, Abandoned, Onboarding
+from founder.agents.onboarding import DEFAULT_MAX_QUESTIONS, Onboarding
 from founder.agents.research import MarketResearch, ResearchError
 from founder.agents.scout import SignalScout
 from founder.agents.contracts import Verdict
@@ -36,6 +36,7 @@ from founder.memory.slice import assemble
 from founder.memory.store import MemoryStore, PostgresStore
 from founder.models import ModelClient, ModelError
 from founder.orchestrator.pipeline import IdeaRun
+from founder.orchestrator.prompt import ask_founder
 from founder.orchestrator.render import (
     render_calibration_status,
     render_competitor_map,
@@ -262,6 +263,15 @@ def onboard(
     ),
 ) -> None:
     """Interview the founder, and store what they say as profile facts."""
+    _interview(founder, max_questions)
+
+
+def _interview(founder: str, max_questions: int) -> None:
+    """Run the interview. Shared with ``reset --onboard``.
+
+    Starting over is one intention, and a founder who has just wiped their
+    memory should not have to know the name of the next command.
+    """
     settings = _settings("META_API_KEY")
     store = build_store(settings)
     founder_id: uuid.UUID = store.ensure_founder(founder)
@@ -271,25 +281,9 @@ def onboard(
         model=build_model(settings, tracer), store=store, max_questions=max_questions
     )
 
-    def ask(question: str) -> str:
-        typer.echo("")
-        typer.echo(question)
-        try:
-            # Blank is a valid answer: a founder who does not want to answer a
-            # question should move past it rather than invent something.
-            return typer.prompt(">", default="", show_default=False, prompt_suffix=" ")
-        # ``typer.Abort``, not ``click.Abort``: Typer vendors its own copy of
-        # click, so the Abort raised by typer.prompt is a different class from
-        # the one the standalone click package exports. Catching the wrong one
-        # is silent -- the interview just dies with Typer's bare "Aborted."
-        except (typer.Abort, EOFError):
-            # Ctrl-C or Ctrl-D ends the interview; it does not discard it.
-            # Everything answered so far is already stored.
-            raise Abandoned from None
-
     with _traced(tracer, "founder onboard", founder=founder):
         try:
-            result = agent.run(founder_id=founder_id, ask=ask)
+            result = agent.run(founder_id=founder_id, ask=ask_founder)
         except ModelError as exc:
             typer.echo(f"\nInterview failed: {exc}")
             raise typer.Exit(code=1)
@@ -298,6 +292,57 @@ def onboard(
     typer.echo(render_interview(result))
     typer.echo("")
     typer.echo("`founder profile` shows everything known; `founder onboard` again adds to it.")
+
+
+@app.command()
+def reset(
+    founder: str = FOUNDER_OPTION,
+    yes: bool = typer.Option(False, "--yes", help="Skip the confirmation. For scripts."),
+    onboard_after: bool = typer.Option(
+        False, "--onboard", help="Start the interview again once the slate is clean."
+    ),
+    max_questions: int = typer.Option(
+        DEFAULT_MAX_QUESTIONS, help="Ceiling on the interview, when --onboard is given."
+    ),
+) -> None:
+    """Delete everything stored about a founder, so the interview can start over."""
+    # The key is required only when the interview follows: deleting rows calls
+    # no model, and a founder cleaning up should not be blocked by a missing
+    # provider key.
+    settings = _settings(*(["META_API_KEY"] if onboard_after else []))
+    store = build_store(settings)
+    founder_id: uuid.UUID = store.ensure_founder(founder)
+
+    counts = store.memory_counts(founder_id)
+    if not counts.total():
+        typer.echo(f"Founder '{founder}' has nothing to reset.")
+        if onboard_after:
+            _interview(founder, max_questions)
+        return
+
+    typer.echo(f"Resetting founder '{founder}' deletes:")
+    for line in counts.lines():
+        typer.echo(f"  {line}")
+    typer.echo("")
+
+    if not yes:
+        # The handle, not y/N. A yes/no prompt on a destructive command is
+        # answered reflexively; typing the handle back requires having read
+        # which founder is about to go, and the handle is a flag with a
+        # default that a founder may not have noticed they were relying on.
+        typer.echo("This cannot be undone.")
+        typed = typer.prompt("Type the founder handle to confirm", default="", show_default=False)
+        if typed.strip() != founder:
+            typer.echo("Handle did not match. Nothing was deleted.")
+            raise typer.Exit(code=1)
+
+    removed = store.delete_founder(founder_id)
+    typer.echo(f"Deleted {removed.total()} rows. Founder '{founder}' is now unknown to the system.")
+
+    if onboard_after:
+        _interview(founder, max_questions)
+    else:
+        typer.echo("`founder onboard` starts the interview again.")
 
 
 @app.command()

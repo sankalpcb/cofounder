@@ -451,3 +451,21 @@ def test_a_link_is_a_kind_the_store_accepts(store: MemoryStore, founder: uuid.UU
     fact = a_fact(store, founder, kind=FactKind.LINK, value="https://github.com/me", confidence=1.0)
 
     assert store.profile_facts(founder) == [fact]
+
+
+def test_counting_a_founders_memory_does_not_remove_it(store: MemoryStore):
+    # The confirmation prompt has to say what is at stake before anything is
+    # destroyed, which a count taken by the delete itself cannot do.
+    founder = a_populated_founder(store, f"counted-{uuid.uuid4()}")
+
+    counts = store.memory_counts(founder)
+
+    assert counts.total() == 7
+    assert store.memory_counts(founder) == counts
+    assert len(store.profile_facts(founder)) == 1
+
+
+def test_the_count_and_the_delete_agree(store: MemoryStore):
+    founder = a_populated_founder(store, f"counted-{uuid.uuid4()}")
+
+    assert store.memory_counts(founder) == store.delete_founder(founder)

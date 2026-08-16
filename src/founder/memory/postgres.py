@@ -162,25 +162,35 @@ class PostgresStore:
         ("sources", "sources"),
     )
 
-    def delete_founder(self, founder_id: uuid.UUID) -> DeletedCounts:
+    @staticmethod
+    def _count_owned(cur, founder_id: uuid.UUID) -> DeletedCounts:
         counts: dict[str, int] = {}
+        for field, table in PostgresStore._OWNED_TABLES:
+            # The table name is from the tuple above, never from a caller.
+            cur.execute(
+                f"SELECT count(*) FROM {table} WHERE founder_id = %s",  # noqa: S608
+                (founder_id,),
+            )
+            counts[field] = cur.fetchone()[0]
+        return DeletedCounts(**counts)
+
+    def memory_counts(self, founder_id: uuid.UUID) -> DeletedCounts:
         with self._connect() as conn, conn.cursor() as cur:
-            # Counted in the same transaction as the delete, so the number
-            # reported is the number removed rather than the number a second
-            # look happened to find.
-            for field, table in self._OWNED_TABLES:
-                cur.execute(
-                    f"SELECT count(*) FROM {table} WHERE founder_id = %s",  # noqa: S608
-                    (founder_id,),
-                )
-                counts[field] = cur.fetchone()[0]
+            return self._count_owned(cur, founder_id)
+
+    def delete_founder(self, founder_id: uuid.UUID) -> DeletedCounts:
+        with self._connect() as conn, conn.cursor() as cur:
+            # Counted in the same transaction as the delete, so what is
+            # reported is what was removed rather than what a second look
+            # happened to find.
+            counts = self._count_owned(cur, founder_id)
 
             # One statement. Every other table references founders with
             # ON DELETE CASCADE, and a hand-written list of deletes is a list
             # that goes stale the next time a table is added.
             cur.execute("DELETE FROM founders WHERE id = %s", (founder_id,))
 
-        return DeletedCounts(**counts)
+        return counts
 
     # -- profile facts ------------------------------------------------------
 

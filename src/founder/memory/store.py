@@ -52,6 +52,14 @@ class MemoryStore(Protocol):
         """Return cached text for the ids that exist, omitting those that do not."""
         ...
 
+    def memory_counts(self, founder_id: uuid.UUID) -> DeletedCounts:
+        """How much this founder has stored, without touching any of it.
+
+        What `reset` shows before it asks permission. A confirmation that
+        cannot say what is at stake is a confirmation nobody reads.
+        """
+        ...
+
     def delete_founder(self, founder_id: uuid.UUID) -> DeletedCounts:
         """Remove a founder and everything that hangs off them, reporting the count.
 

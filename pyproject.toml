@@ -7,6 +7,11 @@ dependencies = [
     "pydantic>=2.9",
     "litellm>=1.55",
     "typer>=0.15",
+    # The interview's input. Not a nicety: the terminal's canonical-mode line
+    # buffer caps a pasted answer at PC_MAX_CANON (1024 bytes on macOS) and
+    # silently stops accepting characters past it. Raw mode is the only way
+    # out, and this is the implementation of raw-mode line editing.
+    "prompt_toolkit>=3.0",
     "psycopg[binary]>=3.2",
     "pgvector>=0.3",
     "requests>=2.34.2",

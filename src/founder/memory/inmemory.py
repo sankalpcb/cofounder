@@ -84,36 +84,39 @@ class InMemoryStore:
             if source_id in self._sources
         }
 
-    def delete_founder(self, founder_id: uuid.UUID) -> DeletedCounts:
-        """The cascade Postgres gets from its foreign keys, written out.
-
-        Every list here is filtered on ``founder_id`` rather than reached
-        through the idea that owns it, because that is the property worth
-        holding: a delete scoped to the wrong column takes a stranger's memory
-        with it and nothing in the output says so.
-        """
-
-        def drop(rows: list, predicate) -> int:
-            keep = [row for row in rows if not predicate(row)]
-            removed = len(rows) - len(keep)
-            rows[:] = keep
-            return removed
-
-        mine = lambda row: row.founder_id == founder_id  # noqa: E731
-
-        doomed_sources = [key for key in self._by_hash if key[0] == founder_id]
-        for key in doomed_sources:
-            self._sources.pop(self._by_hash.pop(key).id, None)
-
-        counts = DeletedCounts(
-            facts=drop(self._facts, mine),
-            turns=drop(self._turns, mine),
-            ideas=drop(self._ideas, mine),
-            evidence=drop(self._evidence, mine),
-            decisions=drop(self._decisions, mine),
-            signals=drop(self._signals, mine),
-            sources=len(doomed_sources),
+    def _owned_lists(self) -> tuple[list, ...]:
+        """The row lists a founder owns, in ``DeletedCounts`` field order."""
+        return (
+            self._facts,
+            self._turns,
+            self._ideas,
+            self._evidence,
+            self._decisions,
+            self._signals,
         )
+
+    def memory_counts(self, founder_id: uuid.UUID) -> DeletedCounts:
+        # Scoped on ``founder_id`` directly rather than reached through the
+        # idea that owns a row, because that is the property worth holding: a
+        # scope taken from the wrong column takes a stranger's memory with it
+        # and nothing in the output says so.
+        return DeletedCounts(
+            *(
+                sum(1 for row in rows if row.founder_id == founder_id)
+                for rows in self._owned_lists()
+            ),
+            sources=sum(1 for key in self._by_hash if key[0] == founder_id),
+        )
+
+    def delete_founder(self, founder_id: uuid.UUID) -> DeletedCounts:
+        """The cascade Postgres gets from its foreign keys, written out."""
+        counts = self.memory_counts(founder_id)
+
+        for rows in self._owned_lists():
+            rows[:] = [row for row in rows if row.founder_id != founder_id]
+
+        for key in [key for key in self._by_hash if key[0] == founder_id]:
+            self._sources.pop(self._by_hash.pop(key).id, None)
 
         # The handle goes last and gets a new id next time it is used. Handing
         # back the old id would hand back memory the founder asked to be rid of.

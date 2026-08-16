@@ -308,3 +308,101 @@ def test_the_interview_needs_the_provider_key_before_it_asks_anything(monkeypatc
 
     assert result.exit_code == 1
     assert "META_API_KEY" in result.stdout
+
+
+# -- reset -----------------------------------------------------------------
+
+
+def a_founder_with_memory(store: InMemoryStore, handle: str = "me"):
+    founder = store.ensure_founder(handle)
+    store.save_profile_fact(
+        founder_id=founder,
+        kind=FactKind.SKILL,
+        value="ships production Python daily",
+        confidence=0.9,
+        source="stated_by_founder",
+    )
+    store.save_idea(founder_id=founder, title="Dental billing", one_liner="Chase unpaid claims")
+    return founder
+
+
+def test_reset_says_what_it_is_about_to_destroy(wire):
+    store = wire(StubAgent())
+    a_founder_with_memory(store)
+
+    result = runner.invoke(cli.app, ["reset"], input="me\n")
+
+    assert result.exit_code == 0
+    assert "1 profile facts" in result.stdout
+    assert "1 ideas" in result.stdout
+
+
+def test_reset_deletes_only_when_the_handle_is_typed_back(wire):
+    # A y/N prompt on a destructive command is answered reflexively. Typing
+    # the handle requires having read which founder is about to be deleted,
+    # which is the mistake worth preventing when the handle is a defaulted flag.
+    store = wire(StubAgent())
+    founder = a_founder_with_memory(store)
+
+    result = runner.invoke(cli.app, ["reset"], input="yes\n")
+
+    assert result.exit_code == 1
+    assert store.profile_facts(founder)
+
+
+def test_a_confirmed_reset_leaves_the_founder_with_nothing(wire):
+    store = wire(StubAgent())
+    a_founder_with_memory(store)
+
+    result = runner.invoke(cli.app, ["reset"], input="me\n")
+
+    assert result.exit_code == 0
+    assert store.profile_facts(store.ensure_founder("me")) == []
+
+
+def test_reset_yes_does_not_stop_to_ask(wire):
+    store = wire(StubAgent())
+    a_founder_with_memory(store)
+
+    result = runner.invoke(cli.app, ["reset", "--yes"])
+
+    assert result.exit_code == 0
+    assert store.profile_facts(store.ensure_founder("me")) == []
+
+
+def test_resetting_a_founder_with_nothing_stored_is_not_an_error(wire):
+    # So a script may call it unconditionally.
+    wire(StubAgent())
+
+    result = runner.invoke(cli.app, ["reset", "--yes"])
+
+    assert result.exit_code == 0
+    assert "nothing to reset" in result.stdout.lower()
+
+
+def test_reset_wipes_only_the_founder_it_was_asked_about(wire):
+    store = wire(StubAgent())
+    bystander = a_founder_with_memory(store, "someone-else")
+    a_founder_with_memory(store)
+
+    runner.invoke(cli.app, ["reset", "--yes"])
+
+    assert len(store.profile_facts(bystander)) == 1
+
+
+def test_reset_onboard_starts_the_interview_on_the_clean_slate(wire, monkeypatch):
+    # Starting over is one intention, and should not be two commands.
+    store = wire(StubAgent())
+    a_founder_with_memory(store)
+    monkeypatch.setattr(cli, "build_model", lambda settings, tracer=None: FixedExtraction())
+
+    result = runner.invoke(
+        cli.app,
+        ["reset", "--yes", "--onboard", "--max-questions", "2"],
+        input="https://github.com/me\nI shipped a payments integration\n",
+    )
+
+    assert result.exit_code == 0
+    values = [fact.value for fact in store.profile_facts(store.ensure_founder("me"))]
+    assert "ships production Python daily" not in values
+    assert "https://github.com/me" in values

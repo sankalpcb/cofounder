@@ -8,7 +8,7 @@ from founder.agents.competitor import (
     DraftCompetitor,
     DraftCompetitorMap,
     DraftGraveyardEntry,
-    competitor_query,
+    competitor_queries,
 )
 from founder.agents.contracts import CompetitorMap
 from founder.agents.sourcing import DraftCitation, Extract
@@ -26,12 +26,20 @@ BODY = (
 
 
 class FakeSearch:
+    """Takes the parameters ``Query`` can carry, as the real tool now does.
+
+    A fake accepting less than the real protocol would fail a recency-bounded
+    search that Tavily handles, which makes the fake the thing under test.
+    """
+
     def __init__(self, *results: SearchResult):
         self._results = list(results)
         self.queries: list[str] = []
+        self.calls: list[dict] = []
 
-    def search(self, query: str, *, max_results: int = 5) -> list[SearchResult]:
+    def search(self, query: str, *, max_results: int = 5, **params) -> list[SearchResult]:
         self.queries.append(query)
+        self.calls.append({"query": query, "max_results": max_results, **params})
         return self._results
 
 
@@ -271,7 +279,10 @@ def test_an_entry_dropped_for_a_bad_quote_never_leaves_the_run_looking_complete(
 
 def test_the_broadened_query_differs_from_the_first_pass():
     # Repeating a query that already came back empty returns the same nothing.
-    assert competitor_query("dental booking") != competitor_query("dental booking", broaden=True)
+    assert (
+        competitor_queries("dental booking")[0].text
+        != competitor_queries("dental booking", broaden=True)[0].text
+    )
 
 
 def test_broadening_is_visible_in_the_query_the_tool_receives():

@@ -350,6 +350,9 @@ class Competitor(BaseModel):
     #: Absent is a real answer — plenty of companies do not publish pricing,
     #: and an invented figure is worse than an admitted gap.
     pricing: str | None = None
+    #: What a source says they raised. Optional for the reason ``pricing`` is:
+    #: a round with no disclosed figure is a real and common fact.
+    funding: FundingEvent | None = None
     citation: Citation
 
 
@@ -358,6 +361,9 @@ class GraveyardEntry(BaseModel):
 
     name: str = Field(min_length=1)
     fate: str = Field(min_length=1)
+    #: What they raised before it ended. The most useful single fact a
+    #: competitive map can carry: it says how much of this problem is capital.
+    funding: FundingEvent | None = None
     citation: Citation
 
 

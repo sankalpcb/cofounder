@@ -22,17 +22,25 @@ from dataclasses import dataclass, field
 
 from pydantic import BaseModel, Field
 
-from founder.agents.contracts import Competitor, CompetitorMap, Finding, GraveyardEntry
+from founder.agents.contracts import (
+    Competitor,
+    CompetitorMap,
+    Finding,
+    FundingEvent,
+    GraveyardEntry,
+)
 from founder.agents.groundedness import quote_is_supported
 from founder.agents.sourcing import (
+    ABSOLUTE_UNITS,
     DraftCitation,
     DraftFinding,
     Mining,
     Model,
+    Query,
     Search,
     SourcingError,
     Store,
-    gather,
+    gather_many,
     mine,
     number_sources,
     resolve,
@@ -46,6 +54,27 @@ AGENT_NAME = "competitor"
 CompetitorError = SourcingError
 
 
+class DraftFunding(BaseModel):
+    company: str = Field(min_length=1)
+    amount: float | None = Field(
+        default=None,
+        description=f"the amount raised in {ABSOLUTE_UNITS}, if a source states one",
+    )
+    round: str | None = Field(default=None, description="as in 'Series A', if a source says")
+    investors: list[str] = Field(default_factory=list)
+    citation: DraftCitation
+
+
+#: What to say about funding, on a competitor and on a company that died. The
+#: same words in both places: two phrasings of one instruction drift, and the
+#: graveyard is where the instruction matters most.
+_FUNDING_DESCRIPTION = (
+    "what they raised, if a source says. Null when none does. For a dead "
+    "company this is the most useful thing on the page: money raised before "
+    "shutting down says how much of this problem is capital"
+)
+
+
 class DraftCompetitor(BaseModel):
     name: str = Field(min_length=1)
     what_they_do: str = Field(min_length=1)
@@ -56,6 +85,7 @@ class DraftCompetitor(BaseModel):
             "invented price is worse than an admitted gap"
         ),
     )
+    funding: DraftFunding | None = Field(default=None, description=_FUNDING_DESCRIPTION)
     citation: DraftCitation
 
 
@@ -64,6 +94,7 @@ class DraftGraveyardEntry(BaseModel):
     fate: str = Field(
         min_length=1, description="what happened to them — shut down, acquired, pivoted — and why"
     )
+    funding: DraftFunding | None = Field(default=None, description=_FUNDING_DESCRIPTION)
     citation: DraftCitation
 
 
@@ -146,6 +177,9 @@ harder for dead ones: companies that tried this and shut down, got acquired \
 for parts, or pivoted away. A field with neither has not been searched, and \
 saying so is more useful than reporting an open goal.
 - Do not invent pricing. Leave it null unless a source states it.
+- Record what a company raised when a source states it, quoting that source. \
+For a company in the graveyard this is the most useful fact available: money \
+raised before shutting down says how much of this problem is capital.
 - Positioning gaps must be things nobody in your own list is doing. A gap you \
 name while listing a company that fills it is not a gap."""
 
@@ -174,11 +208,11 @@ class CompetitorAgent:
         caller — and the founder reading the output — can tell a thorough
         first pass from a second attempt.
         """
-        query = competitor_query(idea, broaden=broaden)
-        sources, bodies = gather(
+        queries = competitor_queries(idea, broaden=broaden)
+        sources, bodies = gather_many(
             search=self._search,
             store=self._store,
-            query=query,
+            queries=queries,
             founder_id=founder_id,
             max_results=max_results,
         )
@@ -186,7 +220,7 @@ class CompetitorAgent:
         # Spec section 5. The miner is given the same question the search was
         # given, so a broadened second pass mines for the broadened question
         # rather than for the one that already came back empty.
-        mining = mine(model=self._model, query=query, sources=sources, bodies=bodies)
+        mining = mine(model=self._model, query=queries[0].text, sources=sources, bodies=bodies)
         draft = self._model.structured(
             tier=Tier.STRONG,
             schema=DraftCompetitorMap,
@@ -208,11 +242,16 @@ class CompetitorAgent:
             if not quote_is_supported(citation.quote, bodies.get(citation.source_id, "")):
                 dropped.append(drafted.name)
                 continue
+            funding, invented = _funding(drafted.funding, sources, bodies)
+            if invented:
+                dropped.append(drafted.name)
+                continue
             competitors.append(
                 Competitor(
                     name=drafted.name,
                     what_they_do=drafted.what_they_do,
                     pricing=drafted.pricing,
+                    funding=funding,
                     citation=citation,
                 )
             )
@@ -223,8 +262,14 @@ class CompetitorAgent:
             if not quote_is_supported(citation.quote, bodies.get(citation.source_id, "")):
                 dropped.append(drafted.name)
                 continue
+            funding, invented = _funding(drafted.funding, sources, bodies)
+            if invented:
+                dropped.append(drafted.name)
+                continue
             graveyard.append(
-                GraveyardEntry(name=drafted.name, fate=drafted.fate, citation=citation)
+                GraveyardEntry(
+                    name=drafted.name, fate=drafted.fate, funding=funding, citation=citation
+                )
             )
 
         return CompetitorResult(
@@ -246,16 +291,58 @@ class CompetitorAgent:
         )
 
 
-def competitor_query(idea: str, *, broaden: bool = False) -> str:
-    """What to search for. The second pass asks a different question.
+def _funding(
+    draft: DraftFunding | None, sources, bodies
+) -> tuple[FundingEvent | None, bool]:
+    """Resolve a funding event. The flag says whether it failed its own quote.
+
+    A failed quote drops the whole entry rather than only the funding. A
+    company whose sourced claim was invented is not a company this run found,
+    and keeping it minus its funding would present a fabrication as a partial
+    success — which is worse than losing the entry, because it is invisible.
+    """
+    if draft is None:
+        return None, False
+
+    citation = resolve(draft.citation, sources)
+    if not quote_is_supported(citation.quote, bodies.get(citation.source_id, "")):
+        return None, True
+
+    return (
+        FundingEvent(
+            company=draft.company,
+            amount=draft.amount,
+            round=draft.round,
+            investors=draft.investors,
+            citation=citation,
+        ),
+        False,
+    )
+
+
+def competitor_queries(idea: str, *, broaden: bool = False) -> list[Query]:
+    """What to search for. The second pass asks a different first question.
 
     Repeating a query that already came back empty would return the same
     nothing. The broadened form drops the idea's own framing — which is
     usually what made it look novel — and hunts for the adjacent and the dead.
+
+    Funding is its own query rather than folded into the first, because the two
+    want different sources: pricing lives on a company's own pages, and a round
+    lives in the week it was announced. It is asked on both passes — a
+    broadened sweep is looking for the dead, and what the dead raised is the
+    most useful thing about them.
     """
+    funding = Query(f"{idea} funding round raised investors", topic="news", time_range="year")
     if broaden:
-        return f"{idea} alternatives incumbents startups that shut down or pivoted in this space"
-    return f"{idea} competitors pricing alternatives"
+        return [
+            Query(
+                f"{idea} alternatives incumbents startups that shut down or pivoted "
+                f"in this space"
+            ),
+            funding,
+        ]
+    return [Query(f"{idea} competitors pricing alternatives"), funding]
 
 
 def _prompt(idea: str, sources, bodies, memory: MemorySlice | None) -> str:

@@ -214,10 +214,18 @@ def _scan_of(prompt: str) -> Scan:
 
 
 class FixedSearch:
+    """The same pages whatever is asked, and whatever it is asked with.
+
+    Accepts the parameters ``Query`` can carry. A scenario that pins an agent
+    against fixed pages is testing the agent's judgement, and a double that
+    rejected a recency-bounded search would fail the agent for asking a
+    question the real tool answers.
+    """
+
     def __init__(self, *results: SearchResult):
         self._results = list(results)
 
-    def search(self, query: str, *, max_results: int = 5) -> list[SearchResult]:
+    def search(self, query: str, *, max_results: int = 5, **params) -> list[SearchResult]:
         return self._results
 
 

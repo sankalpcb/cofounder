@@ -210,14 +210,17 @@ def test_the_model_is_told_which_kind_a_question_was_fishing_for():
 
 def test_a_follow_up_carries_no_target_because_it_has_none():
     # Follow-ups queue behind the remaining openers, so every kind is asked
-    # about before any thread is pursued in depth. Six openers, of which the
-    # link question never reaches the model, so the follow-up is prompt six.
+    # about before any thread is pursued in depth. Counted off the openers
+    # rather than written as a literal: the link question never reaches the
+    # model, so the follow-up is the prompt after the rest of them, and a
+    # seventh opening question should move this test rather than break it.
+    to_the_model = len(OPENING_QUESTIONS) - 1
     model = FakeModel(Extraction(facts=[], follow_up="Which of those did you own end to end?"))
 
-    run(model, max_questions=7)
+    run(model, max_questions=len(OPENING_QUESTIONS) + 1)
 
-    assert len(model.prompts) == 6
-    assert "was asked to learn about" not in model.prompts[5]
+    assert len(model.prompts) == to_the_model + 1
+    assert "was asked to learn about" not in model.prompts[to_the_model]
 
 
 def test_the_links_answer_is_stored_without_asking_the_model():
@@ -699,3 +702,38 @@ def test_a_reason_too_long_to_read_is_cut_short():
     )
 
     assert len(asked[1]) < 400
+
+
+def test_market_is_one_of_the_things_worth_knowing():
+    assert FactKind.MARKET.value == "market"
+
+
+def test_every_fact_kind_the_enum_offers_is_defined_in_the_glossary():
+    # The invariant FACT_KIND_GLOSSARY's own comment describes: an undefined
+    # choice sitting in a list of defined ones is the bug it was written for.
+    from founder.memory.records import FACT_KIND_GLOSSARY
+
+    missing = [kind.value for kind in FactKind if f"{kind.value}:" not in FACT_KIND_GLOSSARY]
+
+    assert missing == []
+
+
+def test_the_interview_asks_which_market():
+    kinds = [kind for kind, _ in OPENING_QUESTIONS]
+
+    assert FactKind.MARKET in kinds
+
+
+def test_the_market_question_permits_having_no_geography():
+    # Without this clause a founder building something global invents a city to
+    # satisfy the question, and a wrong market fact narrows every SAM the
+    # system will ever compute for them.
+    question = next(text for kind, text in OPENING_QUESTIONS if kind is FactKind.MARKET)
+
+    assert "if it does not" in question
+
+
+def test_the_openers_still_fit_inside_the_default_ceiling():
+    from founder.agents.onboarding import DEFAULT_MAX_QUESTIONS
+
+    assert len(OPENING_QUESTIONS) <= DEFAULT_MAX_QUESTIONS

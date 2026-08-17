@@ -53,6 +53,7 @@ class FactKind(str, Enum):
     OBSESSION = "obsession"
     CONSTRAINT = "constraint"
     LINK = "link"
+    MARKET = "market"
 
 
 #: What each kind means, in the words a model is given. Five bare enum values
@@ -73,7 +74,9 @@ FACT_KIND_GLOSSARY = (
     "constraint: something that rules ideas out — hours per week, location, "
     "obligations, things they will not do. "
     "link: a URL the founder gave for their own profile or writing. Only ever "
-    "a URL copied from what they said, never one you construct for them."
+    "a URL copied from what they said, never one you construct for them. "
+    "market: which market they sell into — a country, a city, a segment. What "
+    "bounds the addressable market, not where they happen to live."
 )
 
 #: Facts that rot. "Has six months of runway" is true in March and dangerous in

@@ -1,0 +1,12 @@
+-- The market fact.
+--
+-- profile_facts.kind is stored as text with no enum constraint, so this adds
+-- no column and alters no type. It exists so the checkout that introduced the
+-- kind is recorded where every other schema fact is recorded, rather than
+-- being visible only in Python.
+--
+-- Nothing to backfill. A founder interviewed before this migration has no
+-- market fact, and the agent that wants one treats its absence as a question
+-- to ask rather than a value to invent: see MarketResearch, which refuses to
+-- narrow a SAM it was given no market for.
+SELECT 1;

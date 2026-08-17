@@ -80,6 +80,11 @@ OPENING_QUESTIONS: tuple[tuple[FactKind, str], ...] = (
         "about it?",
     ),
     (
+        FactKind.MARKET,
+        "Which market are you selling into, and how far can you physically reach? "
+        "Name the country or city if that matters, and say if it does not.",
+    ),
+    (
         FactKind.CAPITAL,
         "What runway and budget are you working with, and for how long is that true?",
     ),

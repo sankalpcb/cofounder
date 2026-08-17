@@ -18,7 +18,7 @@ import uuid
 from collections.abc import Sequence
 from dataclasses import dataclass, field
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 
 from founder.agents.contracts import (
     Assumption,
@@ -71,6 +71,7 @@ __all__ = [
     "MarketResearch",
     "ResearchError",
     "ResearchResult",
+    "check_arithmetic",
     "evaluate",
 ]
 
@@ -93,6 +94,33 @@ class DraftDerivation(BaseModel):
         ),
     )
     result: float
+
+    @field_validator("formula")
+    @classmethod
+    def _must_be_arithmetic(cls, formula: str) -> str:
+        """Refuse a formula that is not arithmetic, here rather than later.
+
+        A live run put "No derivation - sources publish no aggregate market
+        size..." in this field: the right judgement, written into the one field
+        that is computed rather than read. The description already forbids it
+        and said so twice; a rule stated more loudly is still only a rule.
+
+        Raised here it is a schema violation, which ``ModelClient.structured``
+        quotes back to the model for one retry — and a model told which field
+        it broke usually moves the sentence to ``uncertainty`` and leaves the
+        derivation out, which is the answer the prompt was asking for. Raised
+        after assembly it was fatal, and a founder got a stack trace instead of
+        a dossier.
+        """
+        try:
+            check_arithmetic(formula)
+        except ResearchError as exc:
+            raise ValueError(
+                f"{exc}. If the sources publish no figures to derive from, omit "
+                f"the derivation entirely, give low and high instead, and say why "
+                f"in uncertainty"
+            ) from exc
+        return formula
 
 
 class DraftMarketSize(MarketSizeShape):
@@ -433,12 +461,51 @@ def _identifier(name: str) -> str:
     return re.sub(r"\W+", "_", name.strip()).lower()
 
 
+#: Everything a formula is allowed to be made of, beside the operators
+#: themselves. ``Load`` is here because every name carries one.
+_ARITHMETIC_NODES = (ast.Expression, ast.BinOp, ast.UnaryOp, ast.Name, ast.Constant, ast.Load)
+
+
+def check_arithmetic(formula: str) -> ast.Expression:
+    """Parse ``formula`` as plain arithmetic, or raise saying why.
+
+    Shape only: whether the names resolve is a question about a particular set
+    of inputs, and this is asked in places that do not have them. Lives apart
+    from ``evaluate`` so that "plain arithmetic" has one definition, checked
+    both when the model's reply is validated and again before anything is
+    computed from it.
+    """
+    try:
+        tree = ast.parse(formula, mode="eval")
+    except SyntaxError as exc:
+        raise ResearchError(
+            f"formula {formula!r} is not arithmetic: it must be the input names, "
+            f"numbers and + - * / ( ) and nothing else"
+        ) from exc
+
+    for node in ast.walk(tree):
+        if isinstance(node, (ast.BinOp, ast.UnaryOp)):
+            if type(node.op) not in _OPERATORS:
+                raise ResearchError(f"formula {formula!r} uses an operator that is not arithmetic")
+        elif isinstance(node, ast.Constant):
+            if isinstance(node.value, bool) or not isinstance(node.value, (int, float)):
+                raise ResearchError(f"formula {formula!r} is not plain arithmetic")
+        elif not isinstance(node, _ARITHMETIC_NODES) and type(node) not in _OPERATORS:
+            raise ResearchError(f"formula {formula!r} is not plain arithmetic")
+
+    return tree
+
+
 def evaluate(formula: str, values: dict[str, float]) -> float:
     """Evaluate plain arithmetic over named inputs.
 
     The formula comes from a model, so it is treated as untrusted input:
     numbers, names and arithmetic operators only. Anything else raises rather
     than executing — this is a calculator, not an interpreter.
+
+    The draft schema rejects a non-arithmetic formula before this is ever
+    reached. The walk below stays anyway: the guarantee that nothing else is
+    executed should not rest on which path built the derivation.
     """
     variables = {_identifier(name): value for name, value in values.items()}
 
@@ -460,12 +527,7 @@ def evaluate(formula: str, values: dict[str, float]) -> float:
                 raise ResearchError(f"formula {formula!r} is not plain arithmetic")
 
     try:
-        tree = ast.parse(formula, mode="eval")
-    except SyntaxError as exc:
-        raise ResearchError(f"formula {formula!r} could not be parsed") from exc
-
-    try:
-        return visit(tree)
+        return visit(check_arithmetic(formula))
     except ZeroDivisionError as exc:
         raise ResearchError(f"formula {formula!r} divides by zero") from exc
 

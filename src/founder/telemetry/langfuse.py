@@ -146,12 +146,28 @@ class LangfuseTracer:
             yield
             return
 
+        # Entered by hand rather than with a `with`, for the reason `_observe`
+        # does the same: a `with` around the yield cannot tell a propagate that
+        # failed from a caller that failed, and would catch both. Catching the
+        # caller's exception here disables telemetry for something that was
+        # never its fault, and — because a contextmanager may not yield again
+        # after being thrown into — replaces the run's real error with
+        # RuntimeError("generator didn't stop after throw()").
         try:
-            with self._propagate(**attributes):
-                yield
+            propagated = self._propagate(**attributes)
+            propagated.__enter__()
         except Exception as exc:
             self._disable(exc)
             yield
+            return
+
+        try:
+            yield
+        except BaseException as raised:
+            self._close(propagated, raised)
+            raise
+        else:
+            self._close(propagated, None)
 
     def _close(self, opened: Any, raised: BaseException | None) -> None:
         try:

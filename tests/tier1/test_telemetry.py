@@ -159,6 +159,57 @@ def test_identity_is_attached_to_the_run():
     assert propagated == [{"user_id": "me", "session_id": "idea-1"}]
 
 
+def test_the_callers_failure_travels_out_of_an_identified_run():
+    # The guard around identity is there for a propagate call that fails. The
+    # caller failing inside the run is not that, and must arrive at the CLI as
+    # itself: the CLI prints ResearchError and exits 1, and cannot do that for
+    # an exception the tracer swapped on the way out.
+    backend = FakeLangfuse()
+
+    @contextmanager
+    def propagate(**fields):
+        yield
+
+    tracer = LangfuseTracer(client=backend, propagate=propagate)
+
+    with pytest.raises(ValueError, match="formula could not be parsed"):
+        with tracer.run("research session", user_id="me", session_id="idea-1"):
+            raise ValueError("formula could not be parsed")
+
+
+def test_the_callers_failure_does_not_disable_telemetry(capsys):
+    # Disabling on the caller's exception blames the trace stack for an error
+    # that was never its fault, and silences it for the rest of the process.
+    backend = FakeLangfuse()
+
+    @contextmanager
+    def propagate(**fields):
+        yield
+
+    tracer = LangfuseTracer(client=backend, propagate=propagate)
+
+    with pytest.raises(ValueError):
+        with tracer.run("research session", user_id="me"):
+            raise ValueError("boom")
+
+    assert "telemetry disabled" not in capsys.readouterr().err
+    assert tracer._disabled is False
+
+
+def test_a_propagate_that_raises_is_survived_like_any_other_backend_call():
+    # The guard still has to do its job: identity is a nice-to-have, and a
+    # propagate that throws must cost the run nothing.
+    backend = FakeLangfuse()
+
+    def propagate(**fields):
+        raise RuntimeError("connection refused")
+
+    tracer = LangfuseTracer(client=backend, propagate=propagate)
+
+    with tracer.run("research session", user_id="me") as span:
+        span.update(output="finished")
+
+
 def test_a_backend_that_raises_does_not_break_the_caller():
     # The rule: observability never takes down a run. Losing a research run
     # because ClickHouse did not come up would be an absurd trade.

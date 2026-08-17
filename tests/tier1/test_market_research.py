@@ -1,6 +1,7 @@
 import uuid
 
 import pytest
+from pydantic import ValidationError
 
 from founder.agents.research import (
     DraftCitation,
@@ -11,6 +12,7 @@ from founder.agents.research import (
     DraftMarketSize,
     MarketResearch,
     ResearchError,
+    evaluate,
 )
 from founder.agents.contracts import Direction, Strength
 from founder.agents.sourcing import Extract
@@ -534,12 +536,28 @@ def test_a_formula_referring_to_an_input_that_does_not_exist_is_rejected():
 
 def test_a_formula_that_is_not_plain_arithmetic_is_rejected():
     # The formula is evaluated, so it is treated as untrusted input: numbers
-    # and operators only, never arbitrary code.
-    search = FakeSearch(a_result())
-    draft = a_draft(market_size=derivation_with_formula("__import__('os').getcwd()"))
+    # and operators only, never arbitrary code. Refused at both layers: the
+    # schema so the model is told and can correct it, and the evaluator so the
+    # guarantee does not depend on which path built the derivation.
+    with pytest.raises(ValidationError):
+        derivation_with_formula("__import__('os').getcwd()")
 
     with pytest.raises(ResearchError):
-        an_agent(search, FakeModel(draft)).research(topic="t", founder_id=uuid.uuid4())
+        evaluate("__import__('os').getcwd()", {})
+
+
+def test_prose_in_the_formula_field_is_a_schema_violation_not_a_dead_run():
+    # The live failure this comes from: the model refused to derive a figure
+    # the sources did not support — the right call — and said so in the formula
+    # field, which is the one field that is executed rather than read. Saying
+    # it harder in the description was the previous answer and the same reply
+    # came back. A ValidationError is quoted to the model and retried; a
+    # ResearchError raised after assembly ends the run with nothing to show.
+    with pytest.raises(ValidationError, match="arithmetic"):
+        derivation_with_formula(
+            "No derivation - sources publish no aggregate market size, number of "
+            "coaches, hours billed, or total spend figures to derive TAM"
+        )
 
 
 def test_input_names_with_spaces_are_usable_in_the_formula():

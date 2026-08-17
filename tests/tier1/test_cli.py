@@ -10,6 +10,8 @@ from founder.agents.onboarding import OPENING_QUESTIONS, Extraction, ExtractedFa
 from founder.memory.records import FactKind, Role
 from founder.memory.store import InMemoryStore
 from founder.orchestrator import cli
+from founder.orchestrator.progress import ProgressTracer
+from founder.telemetry.null import NullTracer
 from founder.tools.extract import TavilyExtract
 
 pytestmark = pytest.mark.tier1
@@ -462,3 +464,20 @@ def test_an_interview_that_stopped_early_says_how_to_pick_it_up(wire, monkeypatc
 
     assert "founder onboard" in result.stdout
     assert "picks up" in result.stdout
+
+
+def test_every_command_builds_a_tracer_that_reports_progress():
+    # Ten commands build a tracer, and a spinner added at nine of them is a
+    # spinner someone has to remember. `_tracer` is the one place it is
+    # decided, so this asserts the decision rather than each call site.
+    settings = Settings(database_url="postgresql:///x", meta_api_key="m")
+
+    assert isinstance(cli._tracer(settings), ProgressTracer)
+
+
+def test_the_progress_tracer_wraps_the_real_one_rather_than_replacing_it():
+    settings = Settings(database_url="postgresql:///x", meta_api_key="m")
+
+    tracer = cli._tracer(settings)
+
+    assert isinstance(tracer._inner, NullTracer)

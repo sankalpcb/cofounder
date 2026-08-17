@@ -253,6 +253,17 @@ That fallback is also why the interview does not read answers through
 founder with the most to say was the one the prompt refused. `prompt.py` runs
 the terminal in raw mode instead, where there is no such buffer.
 
+While it waits, it says so. A model call takes seconds and reading a profile
+takes longer, and a terminal that has stopped saying anything is
+indistinguishable from a hung one — the reasonable response to which is to kill
+it. `progress.py` wraps the tracer, so anything that opens a step or a
+generation spins, which means every command inherits this rather than just the
+interview. Two rules keep it from becoming noise: nothing is drawn for the
+first third of a second, because `tracer.step` wraps millisecond-long local
+work like `assemble slice` as well as network calls; and a `run` never spins,
+because a run spans the whole command including every second the founder spends
+typing. Redirected output is never animated.
+
 The interview can be walked out of at any question. Ctrl+Z, Ctrl+C and Ctrl+D
 all end it the same way, and none of them lose anything: facts are written per
 question and turns per exchange, so what is stored is whatever was answered

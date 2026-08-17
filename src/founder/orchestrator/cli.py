@@ -36,6 +36,7 @@ from founder.memory.slice import assemble
 from founder.memory.store import MemoryStore, PostgresStore
 from founder.models import ModelClient, ModelError
 from founder.orchestrator.pipeline import IdeaRun
+from founder.orchestrator.progress import ProgressTracer
 from founder.orchestrator.prompt import ask_founder
 from founder.orchestrator.render import (
     render_calibration_status,
@@ -88,6 +89,16 @@ def build_search(settings: Settings, tracer: Tracer | None = None) -> TavilySear
     return TavilySearch(
         api_key=settings.tavily_api_key, transport=RequestsTransport(), tracer=tracer
     )
+
+
+def _tracer(settings: Settings) -> Tracer:
+    """The tracer every command uses, wrapped so slow work announces itself.
+
+    One place rather than ten. A spinner added at nine of the call sites is a
+    spinner the tenth command silently lacks, and the tenth is always the one
+    somebody is waiting on.
+    """
+    return ProgressTracer(build_tracer(settings))
 
 
 def build_extract(settings: Settings, tracer: Tracer | None = None) -> TavilyExtract | None:
@@ -292,7 +303,7 @@ def _interview(founder: str, max_questions: int) -> None:
     store = build_store(settings)
     founder_id: uuid.UUID = store.ensure_founder(founder)
 
-    tracer = build_tracer(settings)
+    tracer = _tracer(settings)
     agent = Onboarding(
         model=build_model(settings, tracer),
         store=store,
@@ -456,7 +467,7 @@ def research(
     """Produce a cited market dossier on TOPIC, informed by this founder's memory."""
     settings = _settings("TAVILY_API_KEY", "META_API_KEY")
 
-    tracer = build_tracer(settings)
+    tracer = _tracer(settings)
     store, agent = build(settings, tracer)
     founder_id: uuid.UUID = store.ensure_founder(founder)
     session = ResearchSession(agent=agent, store=store, tracer=tracer)
@@ -493,7 +504,7 @@ def ideate(
 ) -> None:
     """Propose ideas grounded in your edge and in pain someone actually reported."""
     settings = _settings(*SEARCH_AND_MODEL)
-    tracer = build_tracer(settings)
+    tracer = _tracer(settings)
     store, model, search = build_parts(settings, tracer)
     founder_id: uuid.UUID = store.ensure_founder(founder)
 
@@ -535,7 +546,7 @@ def compete(
 ) -> None:
     """Map who already exists, what they charge, and who died trying."""
     settings = _settings(*SEARCH_AND_MODEL)
-    tracer = build_tracer(settings)
+    tracer = _tracer(settings)
     store, model, search = build_parts(settings, tracer)
     founder_id: uuid.UUID = store.ensure_founder(founder)
     idea = _require_idea(store, founder_id, title)
@@ -565,7 +576,7 @@ def validate(
 ) -> None:
     """Turn an idea into tests that can fail, and write the kill criteria down now."""
     settings = _settings("META_API_KEY")
-    tracer = build_tracer(settings)
+    tracer = _tracer(settings)
     store = build_store(settings)
     founder_id: uuid.UUID = store.ensure_founder(founder)
     idea = _require_idea(store, founder_id, title)
@@ -601,7 +612,7 @@ def plan(
 ) -> None:
     """Scope an MVP, price it, and produce dated actions with owners."""
     settings = _settings("META_API_KEY")
-    tracer = build_tracer(settings)
+    tracer = _tracer(settings)
     store = build_store(settings)
     founder_id: uuid.UUID = store.ensure_founder(founder)
     idea = _require_idea(store, founder_id, title)
@@ -628,7 +639,7 @@ def critique(
 ) -> None:
     """Argue the idea is bad. The Critic never sees your profile or your enthusiasm."""
     settings = _settings(*SEARCH_AND_MODEL)
-    tracer = build_tracer(settings)
+    tracer = _tracer(settings)
     store, model, search = build_parts(settings, tracer)
     founder_id: uuid.UUID = store.ensure_founder(founder)
     idea = _require_idea(store, founder_id, title)
@@ -675,7 +686,7 @@ def scout(
     answer rather than a failed run.
     """
     settings = _settings(*SEARCH_AND_MODEL)
-    tracer = build_tracer(settings)
+    tracer = _tracer(settings)
     store, model, search = build_parts(settings, tracer)
     founder_id: uuid.UUID = store.ensure_founder(founder)
 
@@ -703,7 +714,7 @@ def run(
 ) -> None:
     """Research an idea, then argue against what the research found."""
     settings = _settings(*SEARCH_AND_MODEL)
-    tracer = build_tracer(settings)
+    tracer = _tracer(settings)
     store, model, search = build_parts(settings, tracer)
     founder_id: uuid.UUID = store.ensure_founder(founder)
 
@@ -847,7 +858,7 @@ def calibrate(
 
     settings = _settings("META_API_KEY")
     graded_lane = GRADED_LANE[rubric.name]
-    tracer = build_tracer(settings)
+    tracer = _tracer(settings)
     judge = Judge(model=build_model(settings, tracer))
     with _traced(tracer, "founder calibrate", rubric=rubric.name, samples=len(book.samples)):
         try:

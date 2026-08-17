@@ -269,6 +269,11 @@ class ResearchDossier(SpecialistReport):
     incumbents: list[str]
     why_now: str = Field(min_length=1)
     risks: list[str]
+    #: SAM, SOM and growth. Optional, and filled only when a ``market`` profile
+    #: fact exists to narrow by — this is not a fallback. "Serviceable
+    #: available market" is a question about geography and segment, and with
+    #: neither stated there is no honest answer to give.
+    narrowing: MarketNarrowing | None = None
 
 
 class FoundersEdge(BaseModel):

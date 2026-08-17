@@ -25,14 +25,24 @@ COUNT_BODY = "There are about 200,000 dental clinics operating in the United Sta
 
 
 class FakeSearch:
-    """Stands in for Tavily. Records queries, replays fixed results."""
+    """Stands in for Tavily. Records queries, replays fixed results.
+
+    Takes the parameters ``Query`` can carry as well as the query itself: a
+    fake that accepted less than the real protocol would fail a sized or
+    recency-bounded search while the tool it stands in for handles it, which
+    makes the fake the thing under test.
+    """
 
     def __init__(self, *results: SearchResult):
         self._results = list(results)
         self.queries: list[str] = []
+        #: Every call as it was made, parameters included, for tests about how
+        #: a question was asked rather than only about what was asked.
+        self.calls: list[dict] = []
 
-    def search(self, query: str, *, max_results: int = 5) -> list[SearchResult]:
+    def search(self, query: str, *, max_results: int = 5, **params) -> list[SearchResult]:
         self.queries.append(query)
+        self.calls.append({"query": query, "max_results": max_results, **params})
         return self._results
 
 

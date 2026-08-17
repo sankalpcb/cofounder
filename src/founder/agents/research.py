@@ -21,12 +21,16 @@ from dataclasses import dataclass, field
 from pydantic import BaseModel, Field
 
 from founder.agents.contracts import (
+    Assumption,
     Derivation,
     DerivationInput,
     Finding,
+    GrowthRate,
+    MarketNarrowing,
     MarketSize,
     MarketSizeShape,
     ResearchDossier,
+    Som,
     Source,
 )
 from founder.agents.groundedness import quote_is_supported
@@ -36,15 +40,17 @@ from founder.agents.sourcing import (
     DraftFinding,
     Mining,
     Model,
+    Query,
     Search,
     SourcingError,
     context_block,
-    gather,
+    gather_many,
     mine,
     number_sources,
     resolve,
     verify,
 )
+from founder.memory.records import FactKind
 from founder.memory.slice import MemorySlice
 from founder.memory.store import MemoryStore
 from founder.models import Capability, Tier
@@ -125,6 +131,51 @@ class DraftMarketSize(MarketSizeShape):
     )
 
 
+class DraftAssumption(BaseModel):
+    """A claim with no source, as the model is asked to express it."""
+
+    claim: str = Field(min_length=1)
+    rests_on: str = Field(min_length=1, description="what this takes to be true")
+    falsified_by: str = Field(
+        min_length=1,
+        description=(
+            "what observation would prove it wrong. A specific, countable thing "
+            "someone could go and check — not 'if the market changes'"
+        ),
+    )
+
+
+class DraftGrowthRate(BaseModel):
+    cagr: float = Field(description="a fraction: 0.14 for 14 percent, never 14")
+    period: str = Field(min_length=1, description="the window, as in '2024-2030'")
+    citation: DraftCitation
+
+
+class DraftNarrowing(BaseModel):
+    """SAM and SOM as the model is asked for them.
+
+    The SOM is split into a value, a share and an assumption rather than
+    offered as a figure with a citation slot. A citation slot is an invitation,
+    and there is nothing on the web that says what share this founder will win.
+    """
+
+    sam: DraftMarketSize = Field(
+        description="the market inside the founder's stated geography and segment"
+    )
+    som_value: float = Field(
+        gt=0.0, description=f"obtainable in year one, in {ABSOLUTE_UNITS}"
+    )
+    som_share: float = Field(gt=0.0, le=1.0, description="that value as a fraction of the SAM")
+    som_assumption: DraftAssumption = Field(
+        description=(
+            "why that share is reachable for this founder, and what would show it "
+            "is not. No source can support this figure, so it is stated as an "
+            "assumption rather than dressed as a finding"
+        )
+    )
+    growth: DraftGrowthRate | None = None
+
+
 class DraftDossier(BaseModel):
     """What the model is asked for. See spec section 4.2."""
 
@@ -133,6 +184,15 @@ class DraftDossier(BaseModel):
     incumbents: list[str]
     why_now: str = Field(min_length=1)
     risks: list[str]
+    narrowing: DraftNarrowing | None = Field(
+        default=None,
+        description=(
+            "SAM, SOM and growth. Fill this only when you were told the founder's "
+            "market. With no stated market, leave it null and say in open_questions "
+            "that you would need one — a SAM taken from a global figure is the most "
+            "misleading number this report can carry"
+        ),
+    )
     confidence: float = Field(ge=0.0, le=1.0)
     open_questions: list[str] = Field(default_factory=list)
 
@@ -169,6 +229,13 @@ entirely and give a range. That is the right answer for a market nobody has \
 measured, not a second-best one, and the range's low and high must differ.
 - A derivation's formula is plain arithmetic over its own input names, and is \
 recomputed independently, so the inputs must be right rather than the result.
+- A SAM is the market inside the founder's stated geography and segment. If \
+you were not told one, do not produce a narrowing at all; say in open_questions \
+that you would need to know the market. A SAM taken from a global figure is \
+worse than no SAM.
+- A SOM is what this founder could obtain in year one. No source can support \
+it, so it is stated as an assumption carrying what it rests on and what \
+specific observation would prove it wrong. Do not attach a citation to it.
 - If the sources do not cover something, say so in open_questions rather than \
 filling the gap from memory.
 - What you are told about the founder is context for which risks and \
@@ -198,10 +265,11 @@ class MarketResearch:
         changes which risks are worth naming and which incumbents matter; it
         can never support a claim, because a claim is supported by a source.
         """
-        sources, bodies = gather(
+        market = market_of(memory)
+        sources, bodies = gather_many(
             search=self._search,
             store=self._store,
-            query=topic,
+            queries=market_queries(topic, market=market),
             founder_id=founder_id,
             max_results=max_results,
         )
@@ -214,7 +282,7 @@ class MarketResearch:
             tier=Tier.STRONG,
             schema=DraftDossier,
             system=SYSTEM_PROMPT,
-            user=_prompt(topic, sources, mining.reading, memory),
+            user=_prompt(topic, sources, mining.reading, memory, market),
             requires={Capability.TOOL_USE, Capability.STRUCTURED_OUTPUT, Capability.LONG_CONTEXT},
         )
         return self._assemble(draft, sources, bodies, mining)
@@ -237,6 +305,7 @@ class MarketResearch:
             incumbents=draft.incumbents,
             why_now=draft.why_now,
             risks=draft.risks,
+            narrowing=_narrowing(draft.narrowing, sources, bodies),
         )
         return ResearchResult(
             dossier=dossier,
@@ -276,6 +345,75 @@ def _market_size(
             formula=draft.derivation.formula,
             result=evaluate(draft.derivation.formula, {i.name: i.value for i in inputs}),
         ),
+    )
+
+
+def market_queries(topic: str, *, market: str | None) -> list[Query]:
+    """What to search, given a topic and the market it is bounded by.
+
+    Three questions rather than one. The topic itself is what this agent always
+    asked; a size query wants depth, because market reports are long and the
+    figure is buried; a growth query wants recency, because a CAGR published in
+    2019 for 2019-2024 is a historical fact wearing a forecast's clothes and is
+    what an unbounded query returns first.
+
+    With no market fact there is only the topic. A sizing query with no
+    geography returns global figures, and a global figure narrowed by nothing
+    is exactly the SAM this agent must refuse to invent.
+    """
+    if market is None:
+        return [Query(topic)]
+    return [
+        Query(topic),
+        Query(f"{topic} market size {market}", search_depth="advanced"),
+        Query(f"{topic} market growth forecast CAGR {market}", time_range="year"),
+    ]
+
+
+def market_of(memory: MemorySlice | None) -> str | None:
+    """The founder's stated market, if they stated one."""
+    if memory is None:
+        return None
+    return next((fact.value for fact in memory.profile if fact.kind is FactKind.MARKET), None)
+
+
+def _narrowing(
+    draft: DraftNarrowing | None,
+    sources: Sequence[Source],
+    bodies: dict[uuid.UUID, str],
+) -> MarketNarrowing | None:
+    """Resolve a narrowing, verifying everything in it that has a source.
+
+    The SAM goes through the same recompute-and-verify as the TAM. The SOM does
+    not, because it has nothing to verify against — which is precisely why it
+    is an ``Assumption`` and not a figure with a citation.
+    """
+    if draft is None:
+        return None
+
+    growth = None
+    if draft.growth is not None:
+        citation = resolve(draft.growth.citation, sources)
+        if quote_is_supported(citation.quote, bodies.get(citation.source_id, "")):
+            growth = GrowthRate(
+                cagr=draft.growth.cagr, period=draft.growth.period, citation=citation
+            )
+        # Otherwise dropped rather than raised. A narrowing without a growth
+        # rate is still a narrowing; a narrowing carrying an invented CAGR is a
+        # claim about the future with a source number bolted to it.
+
+    return MarketNarrowing(
+        sam=_market_size(draft.sam, sources, bodies),
+        som=Som(
+            value=draft.som_value,
+            share_of_sam=draft.som_share,
+            assumption=Assumption(
+                claim=draft.som_assumption.claim,
+                rests_on=draft.som_assumption.rests_on,
+                falsified_by=draft.som_assumption.falsified_by,
+            ),
+        ),
+        growth=growth,
     )
 
 
@@ -337,13 +475,24 @@ def _prompt(
     sources: Sequence[Source],
     bodies: dict[uuid.UUID, str],
     memory: MemorySlice | None = None,
+    market: str | None = None,
 ) -> str:
     """Memory first, sources last.
 
     The sources are long, and the last thing in a prompt is the thing a model
     treats as the material to work on.
+
+    The market is stated in its own line rather than left to be found among the
+    profile facts. Whether to narrow at all turns on it, and a rule that hangs
+    on something the model has to go looking for is a rule it will follow
+    sometimes.
     """
+    stated = (
+        f"The founder sells into: {market}\n\n"
+        if market
+        else "The founder has not stated a market. Do not narrow one.\n\n"
+    )
     return (
-        f"{context_block(memory)}Research topic: {topic}\n\n"
+        f"{context_block(memory)}{stated}Research topic: {topic}\n\n"
         f"Sources:\n\n{number_sources(sources, bodies)}"
     )

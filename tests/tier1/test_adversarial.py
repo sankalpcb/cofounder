@@ -33,6 +33,8 @@ NAMED_FAILURE_MODES = {
     "execution": "advice-shaped output",
     "critic": "sycophancy",
     "signal_scout": "noise",
+    # Spec P7.1.
+    "pitch": "the fundable-looking deck",
 }
 
 

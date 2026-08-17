@@ -12,6 +12,8 @@ The memory, not the agents, is the differentiating asset: the system knows what
 this specific founder has tried, what failed, and where their edge lies.
 
 Full design: [`docs/superpowers/specs/2026-08-15-founder-agent-design.md`](docs/superpowers/specs/2026-08-15-founder-agent-design.md).
+Build record: [`2026-08-15-founder-agent-status.md`](docs/superpowers/specs/2026-08-15-founder-agent-status.md).
+All specs and how they relate: [`docs/superpowers/specs/`](docs/superpowers/specs/README.md).
 
 ## Status — M0 through M4
 

@@ -596,3 +596,52 @@ class Critique(SpecialistReport):
     graveyard_analysis: str = Field(min_length=1)
     verdict: Verdict
     what_would_change_my_mind: str = Field(min_length=1)
+
+
+class Slide(BaseModel):
+    """One section of the argument, with its evidence and its guesses apart."""
+
+    name: str = Field(min_length=1)
+    headline: str = Field(min_length=1)
+    #: Verified upstream. Pitch never mints one — see ``agents/pitch.py``.
+    findings: list[Finding] = Field(default_factory=list)
+    assumptions: list[Assumption] = Field(default_factory=list)
+    #: What only the founder can supply: traction, team, the cap table. Named
+    #: as missing rather than filled, because a deck that invents traction is
+    #: not a draft of anything.
+    gaps: list[str] = Field(default_factory=list)
+
+    @property
+    def is_evidenced(self) -> bool:
+        """True when something on this slide rests on a source.
+
+        Findings only. An assumption is not weaker evidence than a finding, it
+        is not evidence — and a slide that counted its assumptions as support
+        would be exactly the slide ``readiness`` exists to count.
+        """
+        return bool(self.findings)
+
+
+class PitchDeck(SpecialistReport):
+    """The argument for one idea, with the line between fact and guess intact."""
+
+    idea_title: str = Field(min_length=1)
+    slides: list[Slide] = Field(min_length=1)
+    narrowing: MarketNarrowing | None = None
+    #: Typed ``Assumption`` and nothing else. A raise amount is a statement
+    #: about a company that does not exist yet; there is no source, and the
+    #: type says so rather than leaving it to a caveat nobody reads.
+    ask: Assumption | None = None
+    unit_economics: list[Assumption] = Field(default_factory=list)
+
+    @property
+    def readiness(self) -> tuple[int, int]:
+        """Slides resting on no findings, out of all slides.
+
+        Reported rather than inferred. A deck reads as investment-grade exactly
+        when every slide is full, which makes fullness the property to
+        distrust — so the count travels with the deck, into the terminal
+        summary and into the written markdown, where whoever the founder shows
+        it to will see it too.
+        """
+        return sum(not slide.is_evidenced for slide in self.slides), len(self.slides)

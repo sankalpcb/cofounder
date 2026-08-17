@@ -552,3 +552,121 @@ def test_a_specialist_command_opens_one_run_span(wire, monkeypatch, tracer):
     runner.invoke(cli.app, ["validate", "ClinicBook"])
 
     assert tracer.names("run") == ["founder validate"]
+
+
+# -- pitch ------------------------------------------------------------------
+
+
+def a_pitch_result(*, unevidenced_only: bool = False):
+    from founder.agents.contracts import Assumption, PitchDeck, Slide
+    from founder.agents.pitch import PitchResult
+
+    source = a_source()
+    evidenced = Slide(
+        name="Market",
+        headline="the market grew",
+        findings=[
+            Finding(
+                claim="clinics spend about $1,200 a year",
+                citations=[Citation(source_id=source.id, quote="spend roughly $1,200")],
+            )
+        ],
+    )
+    guessed = Slide(
+        name="Ask",
+        headline="raising 40 lakh",
+        assumptions=[
+            Assumption(
+                claim="40 lakh covers 18 months",
+                rests_on="two engineers and no office",
+                falsified_by="burn above 2.5 lakh in any of the first three months",
+            )
+        ],
+        gaps=["who else is on the founding team"],
+    )
+    slides = [guessed] if unevidenced_only else [evidenced, guessed]
+
+    return PitchResult(
+        deck=PitchDeck(
+            findings=[] if unevidenced_only else [evidenced.findings[0]],
+            sources=[] if unevidenced_only else [source],
+            confidence=0.5,
+            idea_title="ClinicBook",
+            slides=slides,
+        )
+    )
+
+
+class StubPitchRun:
+    def __init__(self, **kwargs):
+        pass
+
+    def run(self, **kwargs):
+        from founder.orchestrator.pitch_run import PitchRunResult
+
+        return PitchRunResult(
+            idea=kwargs["idea"], pitch=a_pitch_result(), memory_at_assembly=None
+        )
+
+
+def _wire_pitch(monkeypatch):
+    monkeypatch.setattr(cli, "PitchRun", StubPitchRun)
+    for name in ("MarketResearch", "CompetitorAgent", "Execution", "Pitch"):
+        monkeypatch.setattr(cli, name, lambda **kwargs: object())
+
+
+def test_pitch_refuses_an_idea_that_is_not_in_the_ledger(wire, monkeypatch):
+    # A deck is for something the founder kept. `founder idea add` is the act
+    # of keeping it, and pitching a title nobody chose would be assembling an
+    # argument for an idea that does not exist.
+    wire()
+    _wire_pitch(monkeypatch)
+
+    result = runner.invoke(cli.app, ["pitch", "NeverAdded"])
+
+    assert result.exit_code == 1
+    assert "NeverAdded" in result.stdout
+
+
+def test_pitch_leads_with_the_readiness_count(wire, monkeypatch, tmp_path):
+    store = wire()
+    an_idea(store, store.ensure_founder("me"))
+    _wire_pitch(monkeypatch)
+
+    result = runner.invoke(
+        cli.app, ["pitch", "ClinicBook", "--out", str(tmp_path / "deck.md")]
+    )
+
+    assert result.exit_code == 0
+    assert "1 of 2 slides rest on assumptions alone" in result.stdout
+
+
+def test_pitch_writes_the_deck_where_it_was_told_to(wire, monkeypatch, tmp_path):
+    store = wire()
+    an_idea(store, store.ensure_founder("me"))
+    _wire_pitch(monkeypatch)
+    destination = tmp_path / "deck.md"
+
+    result = runner.invoke(cli.app, ["pitch", "ClinicBook", "--out", str(destination)])
+
+    assert result.exit_code == 0
+    assert destination.read_text(encoding="utf-8").startswith("# ClinicBook")
+    assert str(destination) in result.stdout
+
+
+def test_the_written_deck_marks_its_assumptions(wire, monkeypatch, tmp_path):
+    store = wire()
+    an_idea(store, store.ensure_founder("me"))
+    _wire_pitch(monkeypatch)
+    destination = tmp_path / "deck.md"
+
+    runner.invoke(cli.app, ["pitch", "ClinicBook", "--out", str(destination)])
+    written = destination.read_text(encoding="utf-8")
+
+    assert "**Assumption —** 40 lakh covers 18 months" in written
+    assert "burn above 2.5 lakh" in written
+
+
+def test_the_slug_survives_a_title_made_of_punctuation():
+    assert cli._slug("!!!") == "idea"
+    assert cli._slug("Hourly Coach Switch") == "hourly-coach-switch"

@@ -6,6 +6,7 @@ entry point later builds the same objects and calls the same sessions.
 """
 
 import os
+import re
 import uuid
 from collections.abc import Sequence
 from contextlib import contextmanager
@@ -19,6 +20,7 @@ from founder.agents.critic import Critic
 from founder.agents.execution import Execution
 from founder.agents.ideation import Ideation
 from founder.agents.onboarding import DEFAULT_MAX_QUESTIONS, Onboarding
+from founder.agents.pitch import Pitch
 from founder.agents.research import MarketResearch, ResearchError
 from founder.agents.scout import SignalScout
 from founder.agents.contracts import Verdict
@@ -35,7 +37,9 @@ from founder.memory.records import Idea, IdeaStatus, RuleViolation
 from founder.memory.slice import assemble
 from founder.memory.store import MemoryStore, PostgresStore
 from founder.models import ModelClient, ModelError
+from founder.orchestrator.deck import pitch_markdown
 from founder.orchestrator.pipeline import IdeaRun
+from founder.orchestrator.pitch_run import PitchRun
 from founder.orchestrator.progress import ProgressTracer
 from founder.orchestrator.prompt import ask_founder
 from founder.orchestrator.render import (
@@ -47,9 +51,11 @@ from founder.orchestrator.render import (
     render_execution,
     render_ideas,
     render_interview,
+    render_pitch,
     render_profile,
     render_proposal_for_grading,
     render_proposals,
+    render_slide_for_grading,
     render_validation,
 )
 from founder.orchestrator.scheduled import DEFAULT_PER_QUERY, ScoutRun
@@ -628,6 +634,68 @@ def plan(
             _fail(exc)
 
     typer.echo(render_execution(result))
+
+
+@app.command()
+def pitch(
+    title: str = typer.Argument(..., help="Which kept idea to build the argument for."),
+    founder: str = FOUNDER_OPTION,
+    out: Path | None = typer.Option(
+        None, "--out", help="Where to write the deck. Defaults to pitch-<slug>.md here."
+    ),
+    max_results: int = typer.Option(8, help="How many sources to gather per query."),
+    labels_dir: Path | None = CALIBRATION_DIR_OPTION,
+) -> None:
+    """Assemble the investor argument, with evidence and guesswork kept apart."""
+    settings = _settings(*SEARCH_AND_MODEL)
+    tracer = _tracer(settings)
+    store, model, search = build_parts(settings, tracer)
+    founder_id: uuid.UUID = store.ensure_founder(founder)
+    # Before any work starts. A deck is for something the founder kept, and
+    # `founder idea add` is the act of keeping it.
+    idea = _require_idea(store, founder_id, title)
+
+    run = PitchRun(
+        researcher=MarketResearch(search=search, model=model, store=store),
+        competitor=CompetitorAgent(search=search, model=model, store=store),
+        executor=Execution(model=model),
+        pitch=Pitch(model=model),
+        store=store,
+        tracer=tracer,
+    )
+
+    try:
+        result = run.run(founder_id=founder_id, idea=idea, max_results=max_results)
+    except (SourcingError, ModelError) as exc:
+        _fail(exc)
+
+    typer.echo(render_pitch(result.pitch))
+
+    destination = out or Path(f"pitch-{_slug(idea.title)}.md")
+    destination.write_text(pitch_markdown(result.pitch.deck), encoding="utf-8")
+    typer.echo("")
+    typer.echo(f"Written to {destination}.")
+
+    # One entry per slide, not one per deck: the rubric asks whether *this*
+    # slide keeps what it knows apart from what it assumes, and a label
+    # covering eleven of them is not comparable against a judge that graded
+    # each on its own.
+    _capture(
+        "pitch_honesty",
+        [render_slide_for_grading(slide) for slide in result.pitch.deck.slides],
+        produced_by="founder pitch",
+        root=_labels_root(labels_dir),
+    )
+
+
+def _slug(title: str) -> str:
+    """A filename from a title. Lowercase, hyphens, nothing exotic.
+
+    Falls back to "idea" rather than to an empty name: a title of nothing but
+    punctuation would otherwise produce ``pitch-.md``, which is a file the
+    founder has to guess the meaning of.
+    """
+    return re.sub(r"[^a-z0-9]+", "-", title.lower()).strip("-") or "idea"
 
 
 @app.command()

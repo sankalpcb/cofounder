@@ -6,7 +6,9 @@ from founder.evals.judge import Judge
 from founder.evals.labels import LabelBook, Measurement
 from founder.evals.rubrics import (
     CRITIQUE_SUBSTANCE,
+    GRADED_LANE,
     IDEA_NON_GENERICITY,
+    PITCH_HONESTY,
     RUBRICS,
     calibrations,
     judge_fingerprint,
@@ -27,13 +29,25 @@ class AgreeableJudgeModel:
         return kwargs["schema"](label=self._labels[len(self.calls) - 1], reason="because")
 
 
-def test_the_two_rubrics_the_spec_names_are_the_two_that_exist():
+def test_only_rubrics_a_spec_names_exist():
     # Spec section 6: "subjective quality: idea non-genericity, critique
-    # substance". A rubric nobody named is a rubric nobody will hand-label.
-    assert set(RUBRICS) == {IDEA_NON_GENERICITY.name, CRITIQUE_SUBSTANCE.name}
+    # substance". Spec P10 adds pitch honesty. A rubric nobody named is a
+    # rubric nobody will hand-label, and an unlabelled rubric is a tier-4 score
+    # that can never be reported.
+    assert set(RUBRICS) == {
+        IDEA_NON_GENERICITY.name,
+        CRITIQUE_SUBSTANCE.name,
+        PITCH_HONESTY.name,
+    }
 
 
-@pytest.mark.parametrize("rubric", [IDEA_NON_GENERICITY, CRITIQUE_SUBSTANCE])
+def test_every_rubric_says_which_lane_the_graded_agent_ran_on():
+    # Missing here is silent: the judge would grade an agent with the very
+    # model that agent used, and nothing downstream would notice.
+    assert set(GRADED_LANE) == set(RUBRICS)
+
+
+@pytest.mark.parametrize("rubric", [IDEA_NON_GENERICITY, CRITIQUE_SUBSTANCE, PITCH_HONESTY])
 def test_no_label_is_left_as_a_bare_word(rubric):
     # Every scale offered to a model carries the meaning of each choice. The
     # fact kinds cost a live run by not doing this, and the strength rubric

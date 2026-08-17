@@ -578,3 +578,75 @@ def render_interview(result: OnboardingResult) -> str:
         lines += [f"  ✗ [{fact.kind.value}] {fact.value}" for fact in result.discarded]
 
     return "\n".join(lines)
+
+
+def render_pitch(result) -> str:
+    """The readiness line first, then the slides.
+
+    Readiness leads because it is exactly what a full-looking deck hides. A
+    founder who reads eleven complete slides and only then learns four of them
+    are guesswork has already formed the impression the count exists to
+    prevent — by then it reads as a caveat rather than as the headline.
+
+    Unevidenced slides are marked in the left column rather than only counted,
+    so the total at the top can be checked against the body without arithmetic.
+    """
+    deck = result.deck
+    unevidenced, total = deck.readiness
+    numbers, source_lines = _numbered_sources(deck)
+
+    lines = [
+        deck.idea_title,
+        f"  {unevidenced} of {total} slides rest on assumptions alone.",
+        "",
+    ]
+
+    for slide in deck.slides:
+        marker = " " if slide.is_evidenced else "!"
+        lines.append(f"{marker} {slide.name} — {slide.headline}")
+        for finding in slide.findings:
+            lines.append(f"      {finding.claim} {_refs(numbers, finding.citations)}")
+        for assumption in slide.assumptions:
+            lines.append(f"      assumption: {assumption.claim}")
+            lines.append(f"        falsified by: {assumption.falsified_by}")
+        for gap in slide.gaps:
+            lines.append(f"      you must supply: {gap}")
+        lines.append("")
+
+    if result.dropped_findings:
+        # Reported for the same reason every other discard is: a run that
+        # reached for evidence it did not have should be visible as such.
+        lines.append(
+            f"  {len(result.dropped_findings)} finding(s) were selected that no report "
+            f"produced, and were dropped."
+        )
+        lines.append("")
+
+    lines.append("SOURCES")
+    lines.extend(source_lines)
+    return "\n".join(lines)
+
+
+def render_slide_for_grading(slide) -> str:
+    """One slide, alone, as a human and a judge both read it when grading.
+
+    Separate from ``render_pitch`` for the reason
+    ``render_proposal_for_grading`` is separate from ``render_proposals``: the
+    rubric asks whether *this slide* keeps what it knows apart from what it
+    assumes, and a screen holding eleven of them collects one label for eleven
+    judgements.
+
+    Quotes in full rather than source numbers, because there is no numbered
+    list here to refer to.
+    """
+    lines = [f"{slide.name} — {slide.headline}"]
+    for finding in slide.findings:
+        quotes = "; ".join(f'"{citation.quote}"' for citation in finding.citations)
+        lines.append(f"finding: {finding.claim} — {quotes}")
+    for assumption in slide.assumptions:
+        lines.append(f"assumption: {assumption.claim}")
+        lines.append(f"  rests on: {assumption.rests_on}")
+        lines.append(f"  falsified by: {assumption.falsified_by}")
+    for gap in slide.gaps:
+        lines.append(f"gap: {gap}")
+    return "\n".join(lines)

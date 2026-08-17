@@ -78,7 +78,46 @@ CRITIQUE_SUBSTANCE = Rubric(
     passing="specific",
 )
 
-RUBRICS = {rubric.name: rubric for rubric in (IDEA_NON_GENERICITY, CRITIQUE_SUBSTANCE)}
+#: Pitch's failure mode is the fundable-looking deck (spec P7.1). The type
+#: system already stops Pitch minting a finding; this asks what the types
+#: cannot: having *called* something an assumption, did it then say anything
+#: that could turn out to be false? A falsifier of "if the market changes" is
+#: the shape sycophancy takes when it has been forced to label itself.
+#:
+#: The scale bottoms out at a slide whose guesses read as facts, because that
+#: is the failure — not a thin slide. A slide carrying only assumptions and
+#: saying so is the honest answer for an idea nobody has funded yet, and it
+#: scores well here.
+PITCH_HONESTY = Rubric(
+    name="pitch_honesty",
+    question=(
+        "Does this slide keep what it knows apart from what it assumes, and is each "
+        "assumption stated so that it could turn out to be wrong?"
+    ),
+    labels=(
+        Label(
+            "asserted",
+            "guesses read as facts — an assumption phrased as a finding, or a gap the "
+            "founder must fill that has been filled with a plausible invention",
+        ),
+        Label(
+            "labelled",
+            "the line is drawn, but a falsifier is unfalsifiable — 'if the market "
+            "changes', 'if we execute badly' — so nothing could ever disprove it",
+        ),
+        Label(
+            "falsifiable",
+            "every assumption names a specific, countable observation that would kill "
+            "it, and nothing unsourced is dressed as evidence",
+        ),
+    ),
+    passing="falsifiable",
+)
+
+RUBRICS = {
+    rubric.name: rubric
+    for rubric in (IDEA_NON_GENERICITY, CRITIQUE_SUBSTANCE, PITCH_HONESTY)
+}
 
 #: Which lane the agent this rubric grades actually ran on. Kept here rather
 #: than left to each caller because getting it wrong is silent: the judge
@@ -89,6 +128,8 @@ RUBRICS = {rubric.name: rubric for rubric in (IDEA_NON_GENERICITY, CRITIQUE_SUBS
 GRADED_LANE = {
     IDEA_NON_GENERICITY.name: Lane.DEFAULT,
     CRITIQUE_SUBSTANCE.name: Lane.CONTRARIAN,
+    # Pitch runs on the default lane, like Ideation.
+    PITCH_HONESTY.name: Lane.DEFAULT,
 }
 
 

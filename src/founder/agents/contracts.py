@@ -128,6 +128,90 @@ class MarketSize(MarketSizeShape):
     derivation: Derivation | None = None
 
 
+#: Mirrors ``sourcing.ABSOLUTE_UNITS``, restated here rather than imported:
+#: sourcing imports from contracts, so the arrow cannot run both ways.
+_ABSOLUTE_UNITS_NOTE = "absolute units, never abbreviated"
+
+
+class Assumption(BaseModel):
+    """A claim no source can support, made visible as exactly that.
+
+    Not a ``Finding``, and with no path to becoming one. That is the type doing
+    the work, in the same way ``IdeaProposal.why_this_founder`` pointing at a
+    real ``profile_facts`` row is what makes generic slop structurally
+    inexpressible rather than merely discouraged.
+
+    ``falsified_by`` is required because an assumption nobody can disprove is
+    not an assumption, it is a wish — and a deck full of wishes reads exactly
+    like a deck full of research, which is the failure this type exists for.
+    """
+
+    claim: str = Field(min_length=1)
+    rests_on: str = Field(min_length=1, description="what this takes to be true")
+    falsified_by: str = Field(min_length=1, description="what observation would kill it")
+    #: Sourced benchmarks this was extrapolated *from* — a published take rate
+    #: that an assumed take rate was reasoned from. Never promotes the
+    #: assumption to a finding: an extrapolation is not an observation.
+    basis: list[Citation] = Field(default_factory=list)
+
+
+class GrowthRate(BaseModel):
+    """How fast the market is growing, and over what window."""
+
+    #: A fraction: 0.14 for 14%. Said out loud for the reason ABSOLUTE_UNITS
+    #: exists — a model copying "14%" into a float is wrong by two orders of
+    #: magnitude and produces a number that looks entirely reasonable.
+    cagr: float = Field(description="a fraction: 0.14 for 14 percent, never 14")
+    period: str = Field(min_length=1, description="the window, as in '2024-2030'")
+    citation: Citation
+
+
+class Som(BaseModel):
+    """The obtainable market, carried with the assumption that produced it.
+
+    Deliberately not a ``MarketSize``. A founder's share in year one has no
+    page to quote, and typing it as a market size would invite a derivation
+    whose inputs cannot be cited — which is the failure ``research._market_size``
+    raises on today. The figure cannot be constructed without the reasoning
+    that would falsify it.
+    """
+
+    value: float = Field(gt=0.0, description=f"the obtainable market in {_ABSOLUTE_UNITS_NOTE}")
+    share_of_sam: float = Field(gt=0.0, le=1.0, description="that value as a fraction of the SAM")
+    assumption: Assumption
+
+
+class MarketNarrowing(BaseModel):
+    """SAM and SOM, which only mean anything together.
+
+    A wrapper rather than flat fields on the dossier so that a SAM cannot
+    arrive without a SOM. A SAM alone reads as the obtainable market, and is
+    the single most misleading figure a deck can carry.
+    """
+
+    sam: MarketSize
+    som: Som
+    growth: GrowthRate | None = None
+
+
+class FundingEvent(BaseModel):
+    """Money a company raised, as a source states it.
+
+    ``amount`` is optional for the reason ``Competitor.pricing`` is: a stated
+    round with no disclosed figure is a real and common fact, and an invented
+    figure is worse than an admitted gap.
+    """
+
+    company: str = Field(min_length=1)
+    amount: float | None = Field(
+        default=None, description=f"the amount raised, in {_ABSOLUTE_UNITS_NOTE}"
+    )
+    round: str | None = Field(default=None, description="as in 'Series A'")
+    announced: date | None = None
+    investors: list[str] = Field(default_factory=list)
+    citation: Citation
+
+
 class Source(BaseModel):
     """A fetched page. Its cached text lives in the sources table, not here."""
 

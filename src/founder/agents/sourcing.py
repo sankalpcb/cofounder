@@ -41,7 +41,9 @@ class SourcingError(Exception):
 
 
 class Search(Protocol):
-    def search(self, query: str, *, max_results: int = 5) -> list[SearchResult]: ...
+    def search(
+        self, query: str, *, max_results: int = 5, **params
+    ) -> list[SearchResult]: ...
 
 
 class Store(Protocol):
@@ -91,6 +93,78 @@ ABSOLUTE_UNITS = (
 )
 
 
+@dataclass(frozen=True)
+class Query:
+    """One question, and how the tool layer should be asked it.
+
+    A dataclass rather than a bare string because the parameters belong to the
+    question: a funding query wants recent news and a market-size query wants
+    depth, and a call carrying one set for all of them would be asking the
+    wrong question two times out of three.
+    """
+
+    text: str
+    time_range: str | None = None
+    topic: str | None = None
+    search_depth: str | None = None
+    include_domains: list[str] | None = None
+
+    def params(self) -> dict:
+        """Only what was set. See the payload comment in ``tools/search.py``."""
+        return {
+            name: value
+            for name, value in (
+                ("time_range", self.time_range),
+                ("topic", self.topic),
+                ("search_depth", self.search_depth),
+                ("include_domains", self.include_domains),
+            )
+            if value is not None
+        }
+
+
+def gather_many(
+    *,
+    search: Search,
+    store: Store,
+    queries: Sequence[Query],
+    founder_id: uuid.UUID,
+    max_results: int,
+) -> tuple[list[Source], dict[uuid.UUID, str]]:
+    """Ask several questions, and return one numbered list of what came back.
+
+    ``max_results`` is per query rather than per call: a run asking three
+    questions should not have to divide a budget between them, and a market
+    size starved of sources to satisfy a funding query is a worse answer for
+    no saving anybody asked for.
+
+    Deduped by content hash rather than by URL. The same report is routinely
+    served from two addresses, and two entries for one page would let a model
+    cite it twice — which reads, in a numbered list, as two sources agreeing.
+    """
+    sources: list[Source] = []
+    bodies: dict[uuid.UUID, str] = {}
+    seen: set[str] = set()
+
+    for query in queries:
+        for result in search.search(query.text, max_results=max_results, **query.params()):
+            digest = result.content_hash
+            if digest in seen:
+                continue
+            seen.add(digest)
+            source = store.save_source(
+                founder_id=founder_id, url=result.url, title=result.title, body=result.body
+            )
+            sources.append(source)
+            bodies[source.id] = result.body
+
+    if not sources:
+        asked = ", ".join(repr(query.text) for query in queries)
+        raise SourcingError(f"search returned no sources for {asked}")
+
+    return sources, bodies
+
+
 def gather(
     *,
     search: Search,
@@ -99,25 +173,22 @@ def gather(
     founder_id: uuid.UUID,
     max_results: int,
 ) -> tuple[list[Source], dict[uuid.UUID, str]]:
-    """Search, then cache every result so its text can back a citation later.
+    """Search one query, then cache every result so its text can back a citation.
 
     Caching at gather time is what makes tier-3 a string comparison rather
     than a re-fetch: the page a claim rests on is still there months later,
     exactly as it read when the claim was made.
-    """
-    results = search.search(query, max_results=max_results)
-    if not results:
-        raise SourcingError(f"search returned no sources for {query!r}")
 
-    sources: list[Source] = []
-    bodies: dict[uuid.UUID, str] = {}
-    for result in results:
-        source = store.save_source(
-            founder_id=founder_id, url=result.url, title=result.title, body=result.body
-        )
-        sources.append(source)
-        bodies[source.id] = result.body
-    return sources, bodies
+    A one-query call into ``gather_many`` rather than a parallel
+    implementation — the caching and the dedup are worth having exactly once.
+    """
+    return gather_many(
+        search=search,
+        store=store,
+        queries=[Query(query)],
+        founder_id=founder_id,
+        max_results=max_results,
+    )
 
 
 def resolve(citation: DraftCitation, sources: Sequence[Source]) -> Citation:

@@ -4,3 +4,10 @@ __pycache__/
 *.py[cod]
 .pytest_cache/
 .ruff_cache/
+
+# The hand-labelling corpus. Untracked on purpose: `ideate` and `critique`
+# collect what they produce here, and what they produce is this founder's
+# unlaunched ideas, budget and family business. The tier-4 gate is about one
+# person's judgement and reads the corpus off disk, so nothing needs it to
+# travel — and this repository is public.
+calibration/

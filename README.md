@@ -89,6 +89,13 @@ through them — no model, no key, every answer saved before the next question �
 and `founder calibrate <rubric>` measures how often the judge agreed with you.
 `founder calibration` says how many labels are left.
 
+`calibration/` is gitignored, so a fresh clone starts with an empty corpus and
+fills it by being used. That is deliberate rather than an oversight: what
+`ideate` collects is a founder's unlaunched ideas, their budget and their
+edge, which is not something a public repository should carry. Nothing needs
+it to travel — the gate is one person's judgement, and both `label` and
+`calibrate` read the corpus off disk.
+
 A stored agreement carries a fingerprint of the judge it describes: the model,
 the system prompt, and the wording of the scale. Change any of them and the
 number retires itself, because 100% agreement is a fact about one judge and

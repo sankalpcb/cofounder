@@ -237,3 +237,64 @@ def test_the_prompt_says_so_when_there_is_no_market():
     )
 
     assert "has not stated a market" in model.calls[0]["user"]
+
+
+# The renderer. A narrowing the agent computed and the founder never sees is a
+# narrowing that was not worth computing.
+
+from founder.agents.contracts import GrowthRate, MarketNarrowing, MarketSize, Som  # noqa: E402
+from founder.agents.contracts import Assumption, Citation  # noqa: E402
+from founder.orchestrator.render import render_dossier  # noqa: E402
+
+
+def _rendered(narrowing: MarketNarrowing | None) -> str:
+    _, result = _run(a_draft(), _slice(_fact(FactKind.MARKET, "India")))
+    result.dossier.narrowing = narrowing
+    return render_dossier(result)
+
+
+def _narrowing(growth: GrowthRate | None = None) -> MarketNarrowing:
+    return MarketNarrowing(
+        sam=MarketSize(low=1e6, high=4e6, uncertainty="nobody has measured this city"),
+        som=Som(
+            value=80_000.0,
+            share_of_sam=0.02,
+            assumption=Assumption(
+                claim="2% of the serviceable market in year one",
+                rests_on="the two turfs already reachable",
+                falsified_by="fewer than 40 paid bookings in the first quarter",
+            ),
+        ),
+        growth=growth,
+    )
+
+
+def test_the_sam_reaches_the_screen():
+    assert "SERVICEABLE MARKET" in _rendered(_narrowing())
+
+
+def test_the_som_is_shown_as_an_assumption_not_a_finding():
+    # The one figure here no source supports. Printed as a bare number beside a
+    # sourced SAM it would read as the same kind of thing, which it is not.
+    rendered = _rendered(_narrowing())
+
+    assert "assumed:" in rendered
+    assert "fewer than 40 paid bookings" in rendered
+
+
+def test_a_growth_rate_is_shown_as_a_percentage_not_a_fraction():
+    rendered = _rendered(
+        _narrowing(
+            growth=GrowthRate(
+                cagr=0.14,
+                period="2024-2030",
+                citation=Citation(source_id=uuid.uuid4(), quote="grew 14% a year"),
+            )
+        )
+    )
+
+    assert "14.0%" in rendered
+
+
+def test_no_serviceable_section_when_the_agent_declined_to_narrow():
+    assert "SERVICEABLE MARKET" not in _rendered(None)

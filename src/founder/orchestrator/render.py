@@ -58,6 +58,36 @@ def _market_size_lines(size: MarketSize) -> list[str]:
     ]
 
 
+def _narrowing_lines(narrowing) -> list[str]:
+    """SAM, SOM and growth, with the SOM marked as the guess it is.
+
+    The SOM sits directly under a sourced SAM, which is exactly the position in
+    which an unsourced number reads as a sourced one. So it never appears
+    without the word "assumed" and without what would disprove it — the same
+    rule the written deck follows, for the same reason.
+    """
+    lines = ["  SAM", *[f"  {line}" for line in _market_size_lines(narrowing.sam)]]
+
+    som = narrowing.som
+    lines += [
+        "  SOM",
+        f"    {humanise_money(som.value)}  ({som.share_of_sam:.0%} of SAM)",
+        f"    assumed: {som.assumption.claim}",
+        f"      rests on: {som.assumption.rests_on}",
+        f"      falsified by: {som.assumption.falsified_by}",
+    ]
+
+    if narrowing.growth is not None:
+        growth = narrowing.growth
+        lines += [
+            "  GROWTH",
+            f"    {growth.cagr:.1%} CAGR over {growth.period}"
+            f'  — "{growth.citation.quote}"',
+        ]
+
+    return lines
+
+
 def render_dossier(result: ResearchResult) -> str:
     dossier = result.dossier
     numbers = _source_numbers(dossier)
@@ -77,6 +107,8 @@ def render_dossier(result: ResearchResult) -> str:
         lines.append("  (no supported claims survived source verification)")
 
     lines += ["", "MARKET SIZE", *_market_size_lines(dossier.market_size)]
+    if dossier.narrowing is not None:
+        lines += ["", "SERVICEABLE MARKET", *_narrowing_lines(dossier.narrowing)]
     lines += ["", "WHY NOW", f"  {dossier.why_now}"]
 
     lines += ["", "INCUMBENTS"]

@@ -143,3 +143,18 @@ def test_the_document_ends_with_a_single_newline():
 
     assert written.endswith("\n")
     assert not written.endswith("\n\n")
+
+
+def test_the_headline_count_does_not_claim_assumptions_that_are_not_there():
+    """A live run returned eleven headlines with no assumptions and no gaps.
+
+    The count was right and the sentence was not: those slides did not rest on
+    assumptions, they rested on nothing. Saying "rest on assumptions alone"
+    about an empty slide overstates what the deck contains, which is the one
+    direction this document must never err in.
+    """
+    deck = _deck(Slide(name="Team", headline="to write"))
+    written = pitch_markdown(deck)
+
+    assert "carry no verified evidence" in written
+    assert "rest on assumptions alone" not in written

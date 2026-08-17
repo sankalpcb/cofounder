@@ -183,7 +183,7 @@ def test_the_decision_records_the_readiness_count():
 
     decisions = store.decisions(idea.founder_id)
 
-    assert "2 of 2 slides rested on assumptions alone" in decisions[0].rationale
+    assert "2 of 2 slides carried no verified evidence" in decisions[0].rationale
 
 
 def test_the_decision_carries_a_date_to_revisit_it():

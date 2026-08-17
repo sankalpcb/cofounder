@@ -23,6 +23,7 @@ the paraphrase would inherit a quote that had passed verification — a laundere
 claim, which is worse than an unsourced one because it arrives pre-trusted.
 """
 
+import uuid
 from dataclasses import dataclass, field
 
 from pydantic import BaseModel, Field
@@ -36,6 +37,7 @@ from founder.agents.contracts import (
     PitchDeck,
     ResearchDossier,
     Slide,
+    Source,
 )
 from founder.memory.records import Idea
 from founder.memory.slice import MemorySlice
@@ -211,7 +213,7 @@ def _assemble(
     return PitchResult(
         deck=PitchDeck(
             findings=available,
-            sources=[*research.sources, *competition.sources],
+            sources=_sources(research, competition),
             confidence=draft.confidence,
             open_questions=draft.open_questions,
             idea_title=idea.title,
@@ -222,6 +224,23 @@ def _assemble(
         ),
         dropped_findings=dropped,
     )
+
+
+def _sources(research: ResearchDossier, competition: CompetitorMap) -> list[Source]:
+    """Every page either specialist fetched, each listed once.
+
+    ``gather_many`` dedupes within one agent's run, and the two agents run
+    separately — so a page they both found arrives here twice. A live run had
+    exactly that, and the deck printed the same URL under the same number in
+    its source list, which in a numbered list reads as two sources agreeing.
+
+    Deduped by id rather than by content hash: these are stored ``Source``
+    rows, and the store already assigned one id per distinct page.
+    """
+    seen: dict[uuid.UUID, Source] = {}
+    for source in (*research.sources, *competition.sources):
+        seen.setdefault(source.id, source)
+    return list(seen.values())
 
 
 def _assumption(draft: DraftAssumption) -> Assumption:

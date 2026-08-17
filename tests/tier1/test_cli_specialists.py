@@ -638,7 +638,7 @@ def test_pitch_leads_with_the_readiness_count(wire, monkeypatch, tmp_path):
     )
 
     assert result.exit_code == 0
-    assert "1 of 2 slides rest on assumptions alone" in result.stdout
+    assert "1 of 2 slides carry no verified evidence" in result.stdout
 
 
 def test_pitch_writes_the_deck_where_it_was_told_to(wire, monkeypatch, tmp_path):

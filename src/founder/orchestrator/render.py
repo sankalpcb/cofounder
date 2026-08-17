@@ -629,7 +629,7 @@ def render_pitch(result) -> str:
 
     lines = [
         deck.idea_title,
-        f"  {unevidenced} of {total} slides rest on assumptions alone.",
+        f"  {unevidenced} of {total} slides carry no verified evidence.",
         "",
     ]
 

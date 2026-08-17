@@ -21,7 +21,13 @@ def pitch_markdown(deck: PitchDeck) -> str:
     lines = [
         f"# {deck.idea_title}",
         "",
-        f"> **{unevidenced} of {total} slides rest on assumptions alone.** "
+        # "Carry no verified evidence" rather than "rest on assumptions". A
+        # live run returned eleven headlines with no assumptions and no gaps on
+        # any of them: the count was right and the sentence was not, because
+        # those slides rested on nothing at all. Claiming they held assumptions
+        # overstated what the deck contained, which is the one direction this
+        # document must never err in.
+        f"> **{unevidenced} of {total} slides carry no verified evidence.** "
         f"Everything marked *Assumption* below is unsourced by design, and says "
         f"what would prove it wrong.",
         "",

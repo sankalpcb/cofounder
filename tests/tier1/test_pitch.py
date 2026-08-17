@@ -342,3 +342,60 @@ def test_the_sources_of_both_specialists_reach_the_deck():
     )
 
     assert len(result.deck.sources) == 2
+
+
+def test_a_source_both_specialists_fetched_is_listed_once():
+    # Research and Competitor run separately, so each dedupes only within its
+    # own gather. A live run had both fetch the same pricing page, and the deck
+    # listed it twice — which in a numbered list reads as two sources agreeing,
+    # the exact failure gather_many's content-hash dedup exists to prevent.
+    finding, shared = _finding("both agents found this")
+    dossier = ResearchDossier(
+        findings=[finding],
+        sources=[shared],
+        confidence=0.6,
+        market_size=MarketSize(low=1e6, high=4e6, uncertainty="unmeasured"),
+        incumbents=[],
+        why_now="now",
+        risks=[],
+    )
+    competition = CompetitorMap(
+        findings=[],
+        sources=[shared],
+        confidence=0.5,
+        moat_assessment="nothing obvious",
+    )
+    model = FakeModel(_draft(DraftSlide(name="Market", headline="grew", finding_numbers=[1])))
+
+    result = Pitch(model=model).assemble(
+        idea=_idea(), memory=MemorySlice(), research=dossier, competition=competition
+    )
+
+    assert len(result.deck.sources) == 1
+
+
+def test_deduping_sources_keeps_the_order_they_were_gathered_in():
+    first, source_one = _finding("one")
+    second, source_two = _finding("two")
+    dossier = ResearchDossier(
+        findings=[first],
+        sources=[source_one],
+        confidence=0.6,
+        market_size=MarketSize(low=1e6, high=4e6, uncertainty="unmeasured"),
+        incumbents=[],
+        why_now="now",
+        risks=[],
+    )
+    competition = CompetitorMap(
+        findings=[second],
+        sources=[source_one, source_two],
+        confidence=0.5,
+        moat_assessment="nothing obvious",
+    )
+    model = FakeModel(_draft(DraftSlide(name="Market", headline="grew")))
+
+    result = Pitch(model=model).assemble(
+        idea=_idea(), memory=MemorySlice(), research=dossier, competition=competition
+    )
+
+    assert [s.id for s in result.deck.sources] == [source_one.id, source_two.id]

@@ -192,7 +192,7 @@ class PitchRun:
             founder_id=founder_id,
             idea_id=idea.id,
             decision=f"{PITCH_NAME}: assembled a deck for {idea.title}",
-            rationale=f"{unevidenced} of {total} slides rested on assumptions alone.",
+            rationale=f"{unevidenced} of {total} slides carried no verified evidence.",
             revisit_after=at + timedelta(days=DECK_REVISIT_DAYS),
         )
         self._store.append_turn(
@@ -200,7 +200,7 @@ class PitchRun:
             role=Role.AGENT,
             body=(
                 f"Assembled a pitch for {idea.title}: {unevidenced} of {total} slides "
-                f"rested on assumptions alone."
+                f"carried no verified evidence."
             ),
             agent=PITCH_NAME,
         )
